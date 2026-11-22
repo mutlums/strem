@@ -97,6 +97,10 @@ Gemini'nin günlük ücretsiz kotası (Flash, sonra Flash-Lite) dolunca çeviri 
 - Başka bir model için `OPENROUTER_PRIMARY_MODEL` gir, kapatmak için `off` yaz.
 - Dakikadaki istek sınırı `OPENROUTER_PRIMARY_RPM` (varsayılan 60).
 
+## İkinci altyazı kaynağı (Wyzie)
+
+OpenSubtitles'ta kullanılabilir altyazı yoksa eklenti [Wyzie Subs](https://docs.wyzie.io/subs/intro) üzerinden arar (OpenSubtitles dışında SubDL gibi kaynakları da tarar). Ücretsiz anahtar gerekir (e-posta doğrulamasıyla günde 1.000 istek). Render'da `WYZIE_API_KEY` olarak gir; yoksa bu kaynak kapalıdır. Makine çevirisi altyazılar kaynak olarak kullanılmaz.
+
 ## Senkron: videoya uyan altyazıyı seçme
 
 Bir altyazı eklentisi videonun kendisini görmez; oynatıcı sadece dizinin kimliğini, dosya adını ve (varsa) dosyanın OpenSubtitles parmak izini (videoHash) gönderir. Bu yüzden videonun içine gömülü altyazıyı okuyup çeviremez.

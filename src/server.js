@@ -5,6 +5,8 @@ const { parseExtra, rankForSync } = require('./match');
 const crypto = require('crypto');
 const { parseSrt, serializeSrt } = require('./srt');
 const { translateTexts, buildNotes } = require('./translator');
+const { searchWyzie } = require('./wyzie');
+const WYZIE_KEY = (process.env.WYZIE_API_KEY || '').trim();
 const { decodeConfig, encodeConfig, DEFAULT_MODEL } = require('./config');
 const { languageName, LANGUAGES } = require('./languages');
 const { Cache } = require('./cache');
@@ -15,7 +17,7 @@ const pkg = require('../package.json');
 const PORT = parseInt(process.env.PORT, 10) || 7000;
 const SUBTITLE_SOURCE = (process.env.SUBTITLE_SOURCE || 'https://opensubtitles-v3.strem.io').replace(/\/$/, '');
 // Only download subtitle files from these hosts (stops the addon being used as an open proxy).
-const ALLOWED_SUB_HOSTS = (process.env.ALLOWED_SUB_HOSTS || 'strem.io').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
+const ALLOWED_SUB_HOSTS = (process.env.ALLOWED_SUB_HOSTS || 'strem.io,wyzie.io').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
 const WAIT_MS = parseInt(process.env.TRANSLATE_WAIT_MS, 10) || 100000;
 const PREWARM = process.env.PREWARM !== 'false';
 const SERVER_KEY = process.env.GEMINI_API_KEY || '';
@@ -230,15 +232,15 @@ function partialSrt(job) {
 
 async function handleSubtitles(req, res, cfgStr, cfg, type, id, extra) {
   const apiKey = resolveApiKey(cfg);
-  let list;
+  let list = [];
+  let sourceError = '';
   try {
     const extraPart = extra ? `/${extra}` : '';
     const raw = await fetchText(`${SUBTITLE_SOURCE}/subtitles/${type}/${id}${extraPart}.json`);
     list = JSON.parse(raw).subtitles || [];
   } catch (err) {
+    sourceError = String(err.message).slice(0, 80);
     console.warn('subtitle source error:', err.message);
-    recentSubtitleLists.push(`${new Date().toISOString()} subtitles ${type}/${id}: source error ${String(err.message).slice(0, 80)}`);
-    return send(res, 200, { subtitles: [] });
   }
 
   const korean = cfg.kr === 'on' || (cfg.kr === 'auto' && (await isKoreanTitle(type, id)));
@@ -247,7 +249,19 @@ async function handleSubtitles(req, res, cfgStr, cfg, type, id, extra) {
   const srcOrder = korean && cfg.lang !== 'kor' ? ['kor', ...cfg.src.filter((l) => l !== 'kor')] : cfg.src;
 
   // Prefer the subtitle made for this exact file (hash match) or the same release (filename), so it stays in sync.
-  const picked = rankForSync(list, srcOrder, parseExtra(extra), isAllowedSubUrl).slice(0, cfg.max);
+  let picked = rankForSync(list, srcOrder, parseExtra(extra), isAllowedSubUrl).slice(0, cfg.max);
+  // Nothing usable on OpenSubtitles: try the second source.
+  let second = '';
+  if (!picked.length && WYZIE_KEY) {
+    try {
+      const more = await searchWyzie(id, { key: WYZIE_KEY });
+      picked = rankForSync(more, srcOrder, parseExtra(extra), isAllowedSubUrl).slice(0, cfg.max);
+      second = `, wyzie ${more.length} found`;
+      list = list.concat(more);
+    } catch (err) {
+      second = `, wyzie error ${String(err.message).slice(0, 60)}`;
+    }
+  }
 
   const base = baseUrl(req);
   const subtitles = picked.map((s, n) => ({
@@ -257,7 +271,7 @@ async function handleSubtitles(req, res, cfgStr, cfg, type, id, extra) {
   }));
 
   if (PREWARM && apiKey && picked[0]) startJob(picked[0].url, cfg, apiKey, style);
-  const listLine = `subtitles ${type}/${id}: ${list.length} source, ${subtitles.length} offered, style=${style}, from=${picked.map((p) => `${p.lang}:${p._sync}`).join(',')}`;
+  const listLine = `subtitles ${type}/${id}: ${sourceError ? `source error ${sourceError}, ` : ''}${list.length} source${second}, ${subtitles.length} offered, style=${style}, from=${picked.map((p) => `${String(p.id).startsWith('wyzie') ? 'wyzie:' : ''}${p.lang}:${p._sync}`).join(',')}`;
   recentSubtitleLists.push(`${new Date().toISOString()} ${listLine}`);
   if (recentSubtitleLists.length > 30) recentSubtitleLists.shift();
   console.log(listLine);
@@ -444,6 +458,7 @@ if (require.main === module) {
     console.log(`Gemini subtitle translator listening on http://localhost:${PORT}`);
     console.log(`Configure page: http://localhost:${PORT}/configure`);
     console.log(`OpenRouter first choice: ${OPENROUTER_KEY && OPENROUTER_PRIMARY ? OPENROUTER_PRIMARY : 'off'}`);
+    console.log(`Second subtitle source (Wyzie): ${WYZIE_KEY ? 'on' : 'off (no WYZIE_API_KEY)'}`);
     console.log(`OpenRouter fallback: ${OPENROUTER_KEY && OPENROUTER_MODEL ? `on (${OPENROUTER_MODEL})` : 'off (no OPENROUTER_API_KEY)'}`);
   });
 }
