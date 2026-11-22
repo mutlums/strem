@@ -256,7 +256,7 @@ async function handleSubtitles(req, res, cfgStr, cfg, type, id, extra) {
     try {
       const more = await searchWyzie(id, { key: WYZIE_KEY });
       picked = rankForSync(more, srcOrder, parseExtra(extra), isAllowedSubUrl).slice(0, cfg.max);
-      second = `, wyzie ${more.length} found`;
+      second = `, wyzie ${more.length} found${more.note ? ` [${more.note}]` : ''}`;
       list = list.concat(more);
     } catch (err) {
       second = `, wyzie error ${String(err.message).slice(0, 60)}`;

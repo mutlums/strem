@@ -35,7 +35,7 @@ async function searchWyzie(id, { key, fetchImpl = fetch, baseUrl = 'https://sub.
     throw new Error(`Wyzie request failed (${err.name || 'error'})`);
   }
   if (!res.ok) {
-    if (res.status === 404) return [];
+    if (res.status === 404) return Object.assign([], { note: 'none (404)' });
     throw new Error(`Wyzie HTTP ${res.status}`);
   }
   let data;
@@ -45,7 +45,7 @@ async function searchWyzie(id, { key, fetchImpl = fetch, baseUrl = 'https://sub.
     throw new Error('Wyzie returned no JSON');
   }
   const rows = Array.isArray(data) ? data : (data && (data.results || data.subtitles)) || [];
-  return rows
+  const out = rows
     .filter((r) => r && typeof r.url === 'string' && !r.machine && !r.ai)
     .map((r, i) => ({
       id: `wyzie-${r.id || i}`,
@@ -55,6 +55,8 @@ async function searchWyzie(id, { key, fetchImpl = fetch, baseUrl = 'https://sub.
       subtitleFileName: r.fileName || '',
       source: r.source || 'wyzie',
     }));
+  out.note = `${rows.length} rows${Array.isArray(data) ? '' : ' (object)'}`;
+  return out;
 }
 
 module.exports = { searchWyzie, toLang3 };
