@@ -42,6 +42,9 @@ const cache = new Cache();
 const jobs = new Map(); // cacheKey -> job
 // Last finished translation (model, line count, time, why the first choice was skipped). No keys or URLs.
 let lastJob = null;
+// Last requests, with configs and long path parts redacted, for /health?requests=1.
+const recentRequests = [];
+const recentSubtitleLists = [];
 
 function manifest(cfg) {
   const lang = cfg ? cfg.lang : 'tur';
@@ -234,6 +237,7 @@ async function handleSubtitles(req, res, cfgStr, cfg, type, id, extra) {
     list = JSON.parse(raw).subtitles || [];
   } catch (err) {
     console.warn('subtitle source error:', err.message);
+    recentSubtitleLists.push(`${new Date().toISOString()} subtitles ${type}/${id}: source error ${String(err.message).slice(0, 80)}`);
     return send(res, 200, { subtitles: [] });
   }
 
@@ -253,7 +257,10 @@ async function handleSubtitles(req, res, cfgStr, cfg, type, id, extra) {
   }));
 
   if (PREWARM && apiKey && picked[0]) startJob(picked[0].url, cfg, apiKey, style);
-  console.log(`subtitles ${type}/${id}: ${list.length} source, ${subtitles.length} offered, style=${style}, from=${picked.map((p) => `${p.lang}:${p._sync}`).join(',')}`);
+  const listLine = `subtitles ${type}/${id}: ${list.length} source, ${subtitles.length} offered, style=${style}, from=${picked.map((p) => `${p.lang}:${p._sync}`).join(',')}`;
+  recentSubtitleLists.push(`${new Date().toISOString()} ${listLine}`);
+  if (recentSubtitleLists.length > 30) recentSubtitleLists.shift();
+  console.log(listLine);
   return send(res, 200, { subtitles, cacheMaxAge: 3600 });
 }
 
@@ -344,7 +351,10 @@ async function router(req, res) {
   }
 
   if (parts.length === 0) return send(res, 302, '', 'text/plain', { Location: '/configure' });
-  if (parts[0] === 'health') return send(res, 200, { ok: true, version: pkg.version, lastJob });
+  if (parts[0] === 'health') {
+    const extra = url.searchParams.get('requests') ? { recentRequests, recentSubtitleLists } : {};
+    return send(res, 200, { ok: true, version: pkg.version, lastJob, ...extra });
+  }
   if (parts[0] === 'configure' || parts[1] === 'configure') {
     const cfg = parts[1] === 'configure' ? decodeConfig(parts[0]) : null;
     return send(res, 200, configurePage({ cfg, serverKey: Boolean(SERVER_KEY), needsPassword: Boolean(SERVER_KEY && ADDON_PASSWORD), defaultModel: DEFAULT_MODEL }), 'text/html; charset=utf-8');
@@ -417,7 +427,10 @@ function createServer() {
     res.on('finish', () => {
       if (req.url === '/health') return;
       const ua = String(req.headers['user-agent'] || '-').slice(0, 60);
-      console.log(`req ${req.method} ${redactPath(req.url)} -> ${res.statusCode} ${Date.now() - t0}ms ua="${ua}"`);
+      const line = `${new Date().toISOString()} ${req.method} ${redactPath(req.url)} -> ${res.statusCode} ${Date.now() - t0}ms ua="${ua}"`;
+      recentRequests.push(line);
+      if (recentRequests.length > 60) recentRequests.shift();
+      console.log(`req ${line.slice(25)}`);
     });
     router(req, res).catch((err) => {
       console.error(err);
