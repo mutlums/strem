@@ -40,6 +40,8 @@ const CINEMETA = (process.env.CINEMETA_URL || 'https://v3-cinemeta.strem.io').re
 
 const cache = new Cache();
 const jobs = new Map(); // cacheKey -> job
+// Last finished translation (model, line count, time, why the first choice was skipped). No keys or URLs.
+let lastJob = null;
 
 function manifest(cfg) {
   const lang = cfg ? cfg.lang : 'tur';
@@ -151,6 +153,7 @@ function startJob(srcUrl, cfg, apiKey, style = 'std') {
     const cached = await cache.get(key);
     if (cached) return cached;
     const t0 = Date.now();
+    const skipped = [];
     const original = await fetchText(srcUrl);
     const cues = parseSrt(original);
     if (!cues.length) throw new Error('Kaynak altyazı boş ya da okunamadı');
@@ -179,7 +182,7 @@ function startJob(srcUrl, cfg, apiKey, style = 'std') {
           ...(FALLBACK_MODEL && FALLBACK_MODEL !== cfg.model ? [{ model: FALLBACK_MODEL }] : []),
           ...(OPENROUTER_KEY && OPENROUTER_MODEL && apiKey === SERVER_KEY ? [{ provider: 'openrouter', model: OPENROUTER_MODEL, apiKey: OPENROUTER_KEY }] : []),
         ],
-        onFallback: (m, provider, err) => console.log(`${err && !err.daily ? `first choice failed (${err.status || 'error'}: ${String(err.message).slice(0, 80)})` : 'daily quota used up'}, continuing with ${provider === 'openrouter' ? 'OpenRouter ' : ''}${m}`),
+        onFallback: (m, provider, err) => (skipped.push(`${err && err.status ? err.status : 'error'}: ${String((err && err.message) || '').slice(0, 80)}`), console.log(`${err && !err.daily ? `first choice failed (${err.status || 'error'}: ${String(err.message).slice(0, 80)})` : 'daily quota used up'}, continuing with ${provider === 'openrouter' ? 'OpenRouter ' : ''}${m}`)),
         apiKey,
         model: cfg.model,
         targetName,
@@ -194,6 +197,7 @@ function startJob(srcUrl, cfg, apiKey, style = 'std') {
     );
     const srt = serializeSrt(cues.map((c, i) => ({ ...c, text: out[i] })));
     await cache.set(key, srt);
+    lastJob = { model: out.usedModel || cfg.model, lines: cues.length, seconds: Math.round((Date.now() - t0) / 1000), at: new Date().toISOString(), skipped };
     console.log(`translation done: ${cues.length} lines, model=${out.usedModel || cfg.model}, ${Math.round((Date.now() - t0) / 1000)}s`);
     return srt;
   })()
@@ -340,7 +344,7 @@ async function router(req, res) {
   }
 
   if (parts.length === 0) return send(res, 302, '', 'text/plain', { Location: '/configure' });
-  if (parts[0] === 'health') return send(res, 200, { ok: true, version: pkg.version });
+  if (parts[0] === 'health') return send(res, 200, { ok: true, version: pkg.version, lastJob });
   if (parts[0] === 'configure' || parts[1] === 'configure') {
     const cfg = parts[1] === 'configure' ? decodeConfig(parts[0]) : null;
     return send(res, 200, configurePage({ cfg, serverKey: Boolean(SERVER_KEY), needsPassword: Boolean(SERVER_KEY && ADDON_PASSWORD), defaultModel: DEFAULT_MODEL }), 'text/html; charset=utf-8');
