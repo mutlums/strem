@@ -198,3 +198,14 @@ test('status page shows no secrets', async () => {
   for (const s of ['PKEY', 'DPASS', 'FPASS', 'bp']) assert.ok(!text.includes(`"${s}"`) && !text.includes(`=${s}`));
   assert.match(text, /"addsInLastHour":1/);
 });
+
+test('after a restart (list forgotten) a click finds the release again', async () => {
+  const { store } = require('../src/server');
+  const list = (await (await get('/secret-token-1234567890/stream/movie/tt0000001.json')).json()).streams;
+  const row = list.find((s) => /1080p/.test(s.title));
+  store.data.refs = {};
+  store.data.hashes = {};
+  const res = await get(new URL(row.url).pathname);
+  assert.strictEqual(res.status, 302, 'found again and redirected');
+  assert.strictEqual(calls.add, 1, 'not added twice');
+});

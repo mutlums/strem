@@ -193,9 +193,19 @@ async function play(req, res, ref, type, id) {
     res.writeHead(200, { 'Content-Type': 'video/mp4' });
     return res.end();
   }
-  const item = store.getRef(ref);
   const meta = parseId(type, id);
-  if (!item || !meta) return sendAsset(res, 'error.mp4', req);
+  if (!meta) return sendAsset(res, 'error.mp4', req);
+  let item = store.getRef(ref);
+  if (!item) {
+    // The server restarted and forgot the list (e.g. a host without a disk): search again and find it.
+    try {
+      for (const r of await prowlarr.search(await addMeta({ ...meta }))) store.putRef(refFor(r), r);
+    } catch (e) {
+      logError('re-search', e);
+    }
+    item = store.getRef(ref);
+  }
+  if (!item) return sendAsset(res, 'error.mp4', req);
   let hash;
   try {
     hash = await ensureAdded(ref, item);
