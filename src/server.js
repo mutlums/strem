@@ -1,0 +1,348 @@
+'use strict';
+
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const prowlarr = require('./prowlarr');
+const deluge = require('./deluge');
+const filebrowser = require('./filebrowser');
+const { infoHash, magnetHash } = require('./torrent');
+const { quality, tags, episodeMatch, pickFile, humanSize, rankScore } = require('./select');
+const { Store } = require('./store');
+const { request, redact } = require('./http');
+const pkg = require('../package.json');
+
+const PORT = parseInt(process.env.PORT, 10) || 7010;
+// Secret part of every addon URL. Without it nobody can list or start downloads.
+const TOKEN = process.env.ADDON_TOKEN || '';
+const PLAY_WAIT_MS = parseInt(process.env.PLAY_WAIT_MS, 10) || 20000;
+const POLL_MS = parseInt(process.env.POLL_MS, 10) || 2000;
+const MAX_ADDS_PER_HOUR = parseInt(process.env.MAX_ADDS_PER_HOUR, 10) || 6;
+const MAX_RESULTS = parseInt(process.env.MAX_RESULTS, 10) || 15;
+const PLAYBACK = (process.env.PLAYBACK_MODE || 'redirect').toLowerCase(); // redirect | proxy
+const CINEMETA = (process.env.CINEMETA_URL || 'https://v3-cinemeta.strem.io').replace(/\/$/, '');
+const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, '..', 'data', 'state.json');
+const ASSETS = path.join(__dirname, '..', 'assets');
+
+const store = new Store(DATA_FILE);
+const inflight = new Map(); // ref -> Promise<hash>
+const errors = []; // last errors, redacted
+
+function logError(where, e) {
+  const msg = redact(e && e.message ? e.message : e);
+  errors.unshift({ at: new Date().toISOString(), where, msg });
+  errors.length = Math.min(errors.length, 30);
+  console.error(`[${where}] ${msg}`);
+}
+
+function manifest() {
+  return {
+    id: 'community.seedbox.private.stream',
+    version: pkg.version,
+    name: 'Seedbox',
+    description: 'Özel tracker sonuçlarını listeler; tıklayınca seedbox indirir, bitince oradan oynatır.',
+    resources: ['stream'],
+    types: ['movie', 'series'],
+    idPrefixes: ['tt'],
+    catalogs: [],
+    behaviorHints: { configurable: false },
+  };
+}
+
+function baseUrl(req) {
+  if (process.env.PUBLIC_URL) return process.env.PUBLIC_URL.replace(/\/$/, '');
+  const proto = (req.headers['x-forwarded-proto'] || '').split(',')[0].trim() || 'http';
+  const host = (req.headers['x-forwarded-host'] || req.headers.host || `localhost:${PORT}`).split(',')[0].trim();
+  return `${proto}://${host}`;
+}
+
+function parseId(type, id) {
+  const [imdb, s, e] = id.split(':');
+  if (!/^tt\d+$/.test(imdb)) return null;
+  if (type === 'series') {
+    if (!s || !e) return null;
+    return { type, imdb, season: Number(s), episode: Number(e) };
+  }
+  return { type: 'movie', imdb };
+}
+
+async function addMeta(meta) {
+  try {
+    const res = await request(`${CINEMETA}/meta/${meta.type}/${meta.imdb}.json`, { timeout: 5000 });
+    if (res.ok) {
+      const m = (await res.json()).meta || {};
+      meta.name = m.name || '';
+      meta.year = String(m.year || m.releaseInfo || '').slice(0, 4);
+    }
+  } catch {
+    /* title fallback just won't run */
+  }
+  return meta;
+}
+
+function refFor(item) {
+  return crypto.createHash('sha1').update(item.guid).digest('hex').slice(0, 20);
+}
+
+function fmtEta(sec) {
+  if (!sec || sec < 0) return '';
+  if (sec < 90) return `~${Math.round(sec)} sn`;
+  if (sec < 5400) return `~${Math.round(sec / 60)} dk`;
+  return `~${(sec / 3600).toFixed(1)} sa`;
+}
+
+async function streams(req, type, id) {
+  const meta = parseId(type, id);
+  if (!meta) return [];
+  await addMeta(meta);
+  let rows = await prowlarr.search(meta);
+  if (meta.type === 'series') {
+    rows = rows
+      .map((r) => ({ ...r, kind: episodeMatch(r.title, meta.season, meta.episode) }))
+      .filter((r) => r.kind);
+  }
+  let torrents = {};
+  try {
+    torrents = await deluge.allTorrents();
+  } catch (e) {
+    logError('deluge list', e);
+  }
+  const base = baseUrl(req);
+  const items = rows.map((r) => {
+    const ref = refFor(r);
+    store.putRef(ref, r);
+    const hash = r.infoHash || store.getHash(ref);
+    const t = hash ? torrents[hash] : null;
+    return { ...r, ref, torrent: t, ready: !!(t && t.progress >= 100) };
+  });
+  items.sort((a, b) => rankScore(b) - rankScore(a));
+  const encId = encodeURIComponent(id);
+  return items.slice(0, MAX_RESULTS).map((it) => {
+    let state;
+    if (it.ready) state = '⚡ Seedbox\'ta hazır';
+    else if (it.torrent) state = `⬇️ İndiriliyor %${Math.floor(it.torrent.progress)}`;
+    else state = '☁️ Tıklayınca seedbox indirir';
+    const q = quality(it.title);
+    const line2 = [`💾 ${humanSize(it.size)}`, `👤 ${it.seeders}`, it.indexer, it.freeleech ? '🆓 FL' : '', it.kind === 'pack' ? '📦 Sezon paketi' : '']
+      .filter(Boolean)
+      .join('  ');
+    return {
+      name: `Seedbox\n${q || '?'}${it.ready ? ' ⚡' : ''}`,
+      title: `${it.title}\n${line2}\n${state}${tags(it.title).length ? '  ' + tags(it.title).join(' ') : ''}`,
+      url: `${base}/${TOKEN}/play/${it.ref}/${type}/${encId}`,
+      behaviorHints: { bingeGroup: `seedbox-${q}`, notWebReady: true },
+    };
+  });
+}
+
+// Add the torrent to Deluge once (or find it if it's already there). Returns the infohash.
+async function ensureAdded(ref, item) {
+  const known = store.getHash(ref) || item.infoHash;
+  if (known && (await deluge.status(known))) {
+    store.setHash(ref, known);
+    return known;
+  }
+  if (inflight.has(ref)) return inflight.get(ref);
+  const p = (async () => {
+    if (store.addsInLastHour() >= MAX_ADDS_PER_HOUR) throw new Error(`hourly limit: ${MAX_ADDS_PER_HOUR} new torrents`);
+    const free = await deluge.freeSpace();
+    if (free >= 0 && item.size && free < item.size * 1.05) throw new Error(`not enough disk space (${humanSize(free)} free)`);
+    const got = await prowlarr.fetchTorrent(item);
+    let hash;
+    if (got.torrent) {
+      hash = infoHash(got.torrent);
+      if (!(await deluge.status(hash))) {
+        const added = await deluge.addTorrentFile(`${ref}.torrent`, got.torrent);
+        hash = (added || hash).toLowerCase();
+        store.noteAdd();
+      }
+    } else {
+      hash = magnetHash(got.magnet);
+      if (!hash || !(await deluge.status(hash))) {
+        const added = await deluge.addMagnet(got.magnet);
+        hash = (added || hash).toLowerCase();
+        store.noteAdd();
+      }
+    }
+    store.setHash(ref, hash);
+    console.log(`added ${ref} -> ${hash.slice(0, 8)}…`);
+    return hash;
+  })();
+  inflight.set(ref, p);
+  try {
+    return await p;
+  } finally {
+    inflight.delete(ref);
+  }
+}
+
+function sendAsset(res, name, req) {
+  const file = path.join(ASSETS, name);
+  const stat = fs.statSync(file);
+  res.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': stat.size, 'Cache-Control': 'no-store', 'Accept-Ranges': 'none' });
+  if (req.method === 'HEAD') return res.end();
+  fs.createReadStream(file).pipe(res);
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function play(req, res, ref, type, id) {
+  // Players sometimes probe with HEAD; never start a download for that.
+  if (req.method === 'HEAD') {
+    res.writeHead(200, { 'Content-Type': 'video/mp4' });
+    return res.end();
+  }
+  const item = store.getRef(ref);
+  const meta = parseId(type, id);
+  if (!item || !meta) return sendAsset(res, 'error.mp4', req);
+  let hash;
+  try {
+    hash = await ensureAdded(ref, item);
+  } catch (e) {
+    logError('add', e);
+    return sendAsset(res, 'error.mp4', req);
+  }
+  const until = Date.now() + PLAY_WAIT_MS;
+  let st;
+  for (;;) {
+    try {
+      st = await deluge.status(hash);
+    } catch (e) {
+      logError('status', e);
+      return sendAsset(res, 'error.mp4', req);
+    }
+    if (st && (st.progress >= 100 || st.is_finished)) break;
+    if (Date.now() >= until) return sendAsset(res, 'downloading.mp4', req);
+    await sleep(POLL_MS);
+  }
+  const file = pickFile(st.files, meta);
+  if (!file) {
+    logError('play', new Error(`no matching video file in "${st.name}"`));
+    return sendAsset(res, 'error.mp4', req);
+  }
+  const diskPath = `${st.save_path.replace(/\/$/, '')}/${file.path}`;
+  try {
+    if (PLAYBACK === 'proxy') return proxyFile(req, res, diskPath);
+    const url = await filebrowser.shareLink(diskPath);
+    res.writeHead(302, { Location: url, 'Cache-Control': 'no-store' });
+    res.end();
+  } catch (e) {
+    logError('share', e);
+    sendAsset(res, 'error.mp4', req);
+  }
+}
+
+async function proxyFile(req, res, diskPath) {
+  const up = await filebrowser.rawFile(diskPath, req.headers.range);
+  if (!up.ok && up.status !== 206) throw new Error(`Filebrowser raw ${up.status}`);
+  const headers = {};
+  for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'last-modified']) {
+    const v = up.headers.get(h);
+    if (v) headers[h] = v;
+  }
+  res.writeHead(up.status, headers);
+  const reader = up.body.getReader();
+  req.on('close', () => reader.cancel().catch(() => {}));
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!res.write(value)) await new Promise((r) => res.once('drain', r));
+  }
+  res.end();
+}
+
+// Setup check: tries each seedbox app and shows only non-secret facts (no keys, no passwords).
+async function selfCheck() {
+  const out = {};
+  try {
+    const res = await request(`${(process.env.PROWLARR_URL || '').replace(/\/$/, '')}/api/v1/indexer`, {
+      headers: { 'X-Api-Key': process.env.PROWLARR_API_KEY || '', Accept: 'application/json' },
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const list = await res.json();
+    out.prowlarr = { ok: true, indexers: list.map((i) => ({ id: i.id, name: i.name, privacy: i.privacy, enabled: i.enable, protocol: i.protocol })) };
+  } catch (e) {
+    out.prowlarr = { ok: false, error: redact(e.message) };
+  }
+  try {
+    out.deluge = { ok: true, ...(await deluge.info()) };
+  } catch (e) {
+    out.deluge = { ok: false, error: redact(e.message) };
+  }
+  try {
+    out.filebrowser = { ok: true, ...(await filebrowser.info()) };
+  } catch (e) {
+    out.filebrowser = { ok: false, error: redact(e.message) };
+  }
+  return out;
+}
+
+function json(res, code, body) {
+  res.writeHead(code, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Access-Control-Allow-Origin': '*',
+    'Cache-Control': code === 200 ? 'max-age=30' : 'no-store',
+  });
+  res.end(JSON.stringify(body));
+}
+
+async function handle(req, res) {
+  const url = new URL(req.url, 'http://x');
+  const parts = url.pathname.split('/').filter(Boolean).map(decodeURIComponent);
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' });
+    return res.end();
+  }
+  if (parts[0] === 'health' && parts.length === 1) return json(res, 200, { ok: true, version: pkg.version });
+  // Everything else needs the secret token as the first path part.
+  if (!TOKEN || parts[0] !== TOKEN) return json(res, 404, { error: 'not found' });
+  const rest = parts.slice(1);
+  if (rest[0] === 'manifest.json') return json(res, 200, manifest());
+  if (rest[0] === 'check') return json(res, 200, await selfCheck());
+  if (rest[0] === 'status') {
+    return json(res, 200, {
+      ok: true,
+      configured: {
+        prowlarr: !!(process.env.PROWLARR_URL && process.env.PROWLARR_API_KEY),
+        deluge: !!(process.env.DELUGE_URL && process.env.DELUGE_PASSWORD),
+        filebrowser: !!(process.env.FILEBROWSER_URL && process.env.FILEBROWSER_USER),
+      },
+      playback: PLAYBACK,
+      addsInLastHour: store.addsInLastHour(),
+      errors,
+    });
+  }
+  if (rest[0] === 'stream' && rest.length === 3) {
+    const type = rest[1];
+    const id = rest[2].replace(/\.json$/, '');
+    try {
+      return json(res, 200, { streams: await streams(req, type, id) });
+    } catch (e) {
+      logError('search', e);
+      return json(res, 200, { streams: [] });
+    }
+  }
+  if (rest[0] === 'play' && rest.length === 4) return play(req, res, rest[1], rest[2], rest[3]);
+  return json(res, 404, { error: 'not found' });
+}
+
+function createServer() {
+  return http.createServer((req, res) => {
+    handle(req, res).catch((e) => {
+      logError('request', e);
+      if (!res.headersSent) json(res, 500, { error: 'internal' });
+      else res.end();
+    });
+  });
+}
+
+if (require.main === module) {
+  if (!TOKEN || TOKEN.length < 16) {
+    console.error('ADDON_TOKEN must be set (16+ random characters).');
+    process.exit(1);
+  }
+  createServer().listen(PORT, process.env.HOST || '0.0.0.0', () => console.log(`Seedbox addon on :${PORT} (playback: ${PLAYBACK})`));
+}
+
+module.exports = { createServer, store };

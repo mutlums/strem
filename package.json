@@ -1,0 +1,12 @@
+{
+  "name": "nuvio-seedbox-addon",
+  "version": "0.1.0",
+  "description": "Stremio/Nuvio stream addon: private tracker results via Prowlarr; on click the seedbox (Deluge) downloads, then it plays from the seedbox (Filebrowser share link).",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test"
+  },
+  "engines": { "node": ">=18.17" },
+  "license": "MIT"
+}
