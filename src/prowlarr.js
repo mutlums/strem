@@ -9,9 +9,39 @@ function cfg() {
   return {
     url: (process.env.PROWLARR_URL || '').replace(/\/$/, ''),
     key: process.env.PROWLARR_API_KEY || '',
-    // Comma separated indexer ids (only your private tracker). Empty = all indexers.
+    // Comma separated indexer ids. Empty = only the private torrent indexers (found automatically).
+    // "all" = every indexer.
     indexerIds: (process.env.PROWLARR_INDEXER_IDS || '').split(',').map((s) => s.trim()).filter(Boolean),
   };
+}
+
+let privateCache = { ids: null, until: 0 };
+
+// Ids of the enabled private torrent indexers. Empty list (= all indexers) if Prowlarr can't say.
+async function privateIndexerIds() {
+  if (privateCache.ids && privateCache.until > Date.now()) return privateCache.ids;
+  const c = cfg();
+  let ids = [];
+  try {
+    const res = await request(`${c.url}/api/v1/indexer`, { headers: { 'X-Api-Key': c.key, Accept: 'application/json' } });
+    if (res.ok) {
+      const list = await res.json();
+      ids = (Array.isArray(list) ? list : [])
+        .filter((i) => i.enable && i.privacy === 'private' && (i.protocol || 'torrent') === 'torrent')
+        .map((i) => String(i.id));
+    }
+  } catch {
+    ids = [];
+  }
+  privateCache = { ids, until: Date.now() + 3600e3 };
+  return ids;
+}
+
+async function indexerIds() {
+  const c = cfg();
+  if (c.indexerIds.length === 1 && c.indexerIds[0].toLowerCase() === 'all') return [];
+  if (c.indexerIds.length) return c.indexerIds;
+  return privateIndexerIds();
 }
 
 function searchParams({ query, type, indexerIds }) {
@@ -38,15 +68,15 @@ async function rawSearch(params) {
 
 // meta: { type: 'movie'|'series', imdb, season, episode, name, year }
 async function search(meta) {
-  const c = cfg();
+  const ids = await indexerIds();
   const isSeries = meta.type === 'series';
   const type = isSeries ? 'tvsearch' : 'movie';
   let idQuery = `{ImdbId:${meta.imdb}}`;
   if (isSeries) idQuery += `{Season:${meta.season}}`; // whole season: episode and season-pack releases
-  let rows = await rawSearch(searchParams({ query: idQuery, type, indexerIds: c.indexerIds }));
+  let rows = await rawSearch(searchParams({ query: idQuery, type, indexerIds: ids }));
   if (!rows.length && meta.name) {
     const q = isSeries ? `${meta.name} S${pad(meta.season)}` : `${meta.name}${meta.year ? ' ' + meta.year : ''}`;
-    rows = await rawSearch(searchParams({ query: q, type: 'search', indexerIds: c.indexerIds }));
+    rows = await rawSearch(searchParams({ query: q, type: 'search', indexerIds: ids }));
   }
   return rows
     .filter((r) => (r.protocol || 'torrent') === 'torrent' && (r.downloadUrl || r.magnetUrl))
@@ -87,4 +117,4 @@ function pad(n) {
   return String(n).padStart(2, '0');
 }
 
-module.exports = { search, fetchTorrent };
+module.exports = { indexerIds, search, fetchTorrent };

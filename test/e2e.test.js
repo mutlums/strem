@@ -13,7 +13,7 @@ const INFO = 'd6:lengthi5e4:name8:Film.mkv12:piece lengthi16384e6:pieces20:aaaaa
 const TORRENT = Buffer.from(`d8:announce14:http://t/annou4:info${INFO}e`);
 const HASH = crypto.createHash('sha1').update(INFO).digest('hex');
 
-const calls = { add: 0, search: [], shares: [], basic: new Set() };
+const calls = { add: 0, search: [], indexerIds: [], shares: [], basic: new Set() };
 let progress = 0;
 const torrents = {};
 
@@ -37,8 +37,16 @@ test.before(async () => {
     calls.basic.add(req.headers.authorization || '');
     const u = new URL(req.url, 'http://x');
     if (req.headers['x-api-key'] !== 'PKEY') { res.writeHead(401); return res.end(); }
+    if (u.pathname === '/api/v1/indexer') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify([
+        { id: 2, name: 'PublicOne', privacy: 'public', enable: true, protocol: 'torrent' },
+        { id: 7, name: 'MyTracker', privacy: 'private', enable: true, protocol: 'torrent' },
+      ]));
+    }
     if (u.pathname === '/api/v1/search') {
       calls.search.push(u.searchParams.get('query'));
+      calls.indexerIds.push(u.searchParams.getAll('indexerIds').join(','));
       const rows = u.searchParams.get('query').includes('tt0000001')
         ? [
             { protocol: 'torrent', title: 'Film.2024.1080p.BluRay.x264-GRP', size: 5e9, seeders: 40, indexer: 'MyTracker', guid: 'g1', downloadUrl: `http://127.0.0.1:${prowlarrSrv.address().port}/1/download?apikey=PKEY&file=a`, indexerFlags: ['freeleech'] },
@@ -154,6 +162,7 @@ test('stream list from Prowlarr, nothing added yet, no keys in output', async ()
   assert.ok(!text.includes('download'), 'download link never in the list');
   assert.strictEqual(calls.add, 0);
   assert.deepStrictEqual(calls.search, ['{ImdbId:tt0000001}']);
+  assert.deepStrictEqual(calls.indexerIds, ['7'], 'only the private indexer is searched');
   assert.ok(calls.basic.has('Basic ' + Buffer.from('bu:bp').toString('base64')), 'basic auth sent to seedbox apps');
 });
 

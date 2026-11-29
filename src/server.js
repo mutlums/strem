@@ -272,6 +272,8 @@ async function selfCheck() {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const list = await res.json();
     out.prowlarr = { ok: true, indexers: list.map((i) => ({ id: i.id, name: i.name, privacy: i.privacy, enabled: i.enable, protocol: i.protocol })) };
+    const used = await prowlarr.indexerIds();
+    out.prowlarr.searching = used.length ? list.filter((i) => used.includes(String(i.id))).map((i) => i.name) : 'all indexers';
   } catch (e) {
     out.prowlarr = { ok: false, error: redact(e.message) };
   }

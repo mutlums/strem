@@ -32,14 +32,37 @@ async function authed(path, opts = {}) {
 }
 
 // Deluge's path on disk -> Filebrowser's path (Filebrowser shows a folder of the disk as "/").
-// DELUGE_PATH_PREFIX is stripped and FILEBROWSER_PATH_PREFIX put in front.
-function toFilebrowserPath(diskPath) {
-  const from = (process.env.DELUGE_PATH_PREFIX || '').replace(/\/$/, '');
-  const to = (process.env.FILEBROWSER_PATH_PREFIX || '').replace(/\/$/, '');
-  let p = diskPath;
-  if (from && p.startsWith(from + '/')) p = p.slice(from.length);
-  p = to + (p.startsWith('/') ? p : '/' + p);
-  return p;
+// With DELUGE_PATH_PREFIX / FILEBROWSER_PATH_PREFIX set: the first is stripped, the second put in front.
+// With neither set: the path is cut where it reaches one of Filebrowser's top folders
+// (/home/u/torrents/completed/x -> /torrents/completed/x when "torrents" is a top folder).
+function toFilebrowserPath(diskPath, rootFolders = []) {
+  const clean = (s) => s.replace(/\/+/g, '/');
+  const from = clean(process.env.DELUGE_PATH_PREFIX || '').replace(/\/$/, '');
+  const to = clean(process.env.FILEBROWSER_PATH_PREFIX || '').replace(/\/$/, '');
+  let p = clean(diskPath);
+  if (from || to) {
+    if (from && p.startsWith(from + '/')) p = p.slice(from.length);
+    return clean(to + (p.startsWith('/') ? p : '/' + p));
+  }
+  const segs = p.split('/').filter(Boolean);
+  const i = segs.findIndex((s, n) => n > 0 && rootFolders.includes(s));
+  return '/' + (i > 0 ? segs.slice(i) : segs).join('/');
+}
+
+let roots = { list: null, until: 0 };
+
+async function rootFolders() {
+  if (process.env.DELUGE_PATH_PREFIX || process.env.FILEBROWSER_PATH_PREFIX) return [];
+  if (roots.list && roots.until > Date.now()) return roots.list;
+  const res = await authed('/api/resources/');
+  if (!res.ok) throw new Error(`Filebrowser list ${res.status}`);
+  const d = await res.json();
+  roots = { list: (d.items || []).filter((i) => i.isDir).map((i) => i.name), until: Date.now() + 3600e3 };
+  return roots.list;
+}
+
+async function resolvePath(diskPath) {
+  return toFilebrowserPath(diskPath, await rootFolders());
 }
 
 function encodePath(p) {
@@ -49,7 +72,7 @@ function encodePath(p) {
 const shareCache = new Map(); // path -> { url, until }
 
 async function shareLink(diskPath) {
-  const path = toFilebrowserPath(diskPath);
+  const path = await resolvePath(diskPath);
   const hit = shareCache.get(path);
   if (hit && hit.until > Date.now()) return hit.url;
   const hours = parseInt(process.env.SHARE_HOURS, 10) || 8;
@@ -68,7 +91,7 @@ async function shareLink(diskPath) {
 
 // Proxy mode: stream the file through this addon (for when the player can't reach the seedbox link).
 async function rawFile(diskPath, range) {
-  const path = toFilebrowserPath(diskPath);
+  const path = await resolvePath(diskPath);
   return authed(`/api/raw${encodePath(path)}?inline=true`, { headers: range ? { Range: range } : {}, timeout: 60000 });
 }
 
@@ -82,6 +105,7 @@ async function info() {
 
 function _reset() {
   jwt = '';
+  roots = { list: null, until: 0 };
   shareCache.clear();
 }
 

@@ -44,3 +44,10 @@ test('infohash from .torrent and magnet', () => {
   assert.strictEqual(infoHash(torrent), want);
   assert.strictEqual(magnetHash(`magnet:?xt=urn:btih:${want.toUpperCase()}&dn=x`), want);
 });
+
+test('seedbox disk path -> Filebrowser path', () => {
+  const { toFilebrowserPath } = require('../src/filebrowser');
+  const roots = ['apps', 'media', 'torrents'];
+  assert.strictEqual(toFilebrowserPath('/home/hd1/u//torrents/completed/Film/Film.mkv', roots), '/torrents/completed/Film/Film.mkv');
+  assert.strictEqual(toFilebrowserPath('/home/u/other/Film.mkv', roots), '/home/u/other/Film.mkv');
+});
