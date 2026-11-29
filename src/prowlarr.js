@@ -145,13 +145,81 @@ async function recentLog() {
       time: r.time,
       level: r.level,
       logger: r.logger,
-      message: redact(String(r.message || '')).replace(/https?:\/\/\S+/g, '[link]').slice(0, 300),
-      exception: r.exception ? redact(String(r.exception).split('\n')[0]).replace(/https?:\/\/\S+/g, '[link]').slice(0, 200) : undefined,
+      message: hostsOnly(redact(String(r.message || ''))).slice(0, 300),
+      exception: r.exception ? hostsOnly(redact(String(r.exception).split('\n')[0])).slice(0, 200) : undefined,
     }));
+}
+
+// Links become "[link host/firstPathPart]" so a log shows where a request went but no keys or ids.
+function hostsOnly(t) {
+  return t.replace(/https?:\/\/[^\s\]\)"']+/g, (u) => {
+    try {
+      const x = new URL(u);
+      const first = x.pathname.split('/').filter(Boolean)[0] || '';
+      return `[link ${x.host}${first ? '/' + first : ''}]`;
+    } catch {
+      return '[link]';
+    }
+  });
+}
+
+// Read-only facts about Prowlarr and its private indexers: version, base address, the names of the
+// setting fields (never their values) and the recent grab history. No keys, passwords or links.
+async function info() {
+  const c = cfg();
+  const h = { headers: { 'X-Api-Key': c.key, Accept: 'application/json' } };
+  const out = {};
+  const st = await request(`${c.url}/api/v1/system/status`, h);
+  if (st.ok) {
+    const j = await st.json();
+    out.version = j.version;
+    out.branch = j.branch;
+  }
+  const il = await request(`${c.url}/api/v1/indexer`, h);
+  if (il.ok) {
+    const list = await il.json();
+    out.indexers = (Array.isArray(list) ? list : [])
+      .filter((i) => i.privacy === 'private')
+      .map((i) => {
+        const fields = Array.isArray(i.fields) ? i.fields : [];
+        const base = fields.find((f) => f.name === 'baseUrl');
+        return {
+          id: i.id,
+          name: i.name,
+          enable: i.enable,
+          implementation: i.implementation,
+          definitionName: i.definitionName,
+          baseUrl: base && typeof base.value === 'string' ? hostsOnly(base.value) : undefined,
+          indexerUrls: Array.isArray(i.indexerUrls) ? i.indexerUrls.map(hostsOnly) : undefined,
+          downloadClientId: i.downloadClientId,
+          appProfileId: i.appProfileId,
+          fieldNames: fields.map((f) => f.name),
+          hasProxyTag: Array.isArray(i.tags) && i.tags.length > 0,
+        };
+      });
+  }
+  const hi = await request(`${c.url}/api/v1/history?page=1&pageSize=15&sortKey=date&sortDirection=descending`, h);
+  if (hi.ok) {
+    const j = await hi.json();
+    out.history = (j.records || []).map((r) => {
+      const d = r.data || {};
+      return {
+        date: r.date,
+        indexerId: r.indexerId,
+        eventType: r.eventType,
+        successful: r.successful,
+        title: d.grabTitle || d.title || d.releaseTitle || undefined,
+        source: d.source || undefined,
+        grabMethod: d.grabMethod || undefined,
+        elapsed: d.elapsedTime || undefined,
+      };
+    });
+  }
+  return out;
 }
 
 function pad(n) {
   return String(n).padStart(2, '0');
 }
 
-module.exports = { indexerIds, search, fetchTorrent, recentLog };
+module.exports = { indexerIds, search, fetchTorrent, recentLog, info };

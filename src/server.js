@@ -319,6 +319,13 @@ async function handle(req, res) {
   const rest = parts.slice(1);
   if (rest[0] === 'manifest.json') return json(res, 200, manifest());
   if (rest[0] === 'check') return json(res, 200, await selfCheck());
+  if (rest[0] === 'prowlarr-info') {
+    try {
+      return json(res, 200, { ok: true, info: await prowlarr.info() });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: redact(e.message) });
+    }
+  }
   if (rest[0] === 'prowlarr-log') {
     try {
       return json(res, 200, { ok: true, log: await prowlarr.recentLog() });
