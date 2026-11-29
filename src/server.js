@@ -27,6 +27,7 @@ const ASSETS = path.join(__dirname, '..', 'assets');
 
 const store = new Store(DATA_FILE);
 const inflight = new Map(); // ref -> Promise<hash>
+const recentFail = new Map(); // ref -> { until, msg } after a failed add
 const errors = []; // last errors, redacted
 
 function logError(where, e) {
@@ -144,6 +145,9 @@ async function ensureAdded(ref, item) {
     return known;
   }
   if (inflight.has(ref)) return inflight.get(ref);
+  // A failed fetch is not retried for a minute: players retry at once, and trackers answer that with 429.
+  const failed = recentFail.get(ref);
+  if (failed && failed.until > Date.now()) throw new Error(`waiting after an error: ${failed.msg}`);
   const p = (async () => {
     if (store.addsInLastHour() >= MAX_ADDS_PER_HOUR) throw new Error(`hourly limit: ${MAX_ADDS_PER_HOUR} new torrents`);
     const free = await deluge.freeSpace();
@@ -172,6 +176,9 @@ async function ensureAdded(ref, item) {
   inflight.set(ref, p);
   try {
     return await p;
+  } catch (e) {
+    recentFail.set(ref, { until: Date.now() + 60e3, msg: e.message });
+    throw e;
   } finally {
     inflight.delete(ref);
   }
@@ -312,6 +319,13 @@ async function handle(req, res) {
   const rest = parts.slice(1);
   if (rest[0] === 'manifest.json') return json(res, 200, manifest());
   if (rest[0] === 'check') return json(res, 200, await selfCheck());
+  if (rest[0] === 'prowlarr-log') {
+    try {
+      return json(res, 200, { ok: true, log: await prowlarr.recentLog() });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: redact(e.message) });
+    }
+  }
   if (rest[0] === 'status') {
     return json(res, 200, {
       ok: true,

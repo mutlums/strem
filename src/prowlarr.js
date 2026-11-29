@@ -1,6 +1,6 @@
 'use strict';
 
-const { request } = require('./http');
+const { request, redact } = require('./http');
 
 // Prowlarr search. Uses Prowlarr's ID tokens first ({ImdbId:..}{Season:..}{Episode:..});
 // if the tracker gives nothing for the ID, falls back to a title search.
@@ -61,7 +61,7 @@ async function rawSearch(params) {
     headers: { 'X-Api-Key': c.key, Accept: 'application/json' },
     timeout: parseInt(process.env.PROWLARR_TIMEOUT_MS, 10) || 25000,
   });
-  if (!res.ok) throw new Error(`Prowlarr ${res.status}`);
+  if (!res.ok) throw new Error(`Prowlarr ${res.status}${await why(res)}`);
   const data = await res.json();
   return Array.isArray(data) ? data : [];
 }
@@ -104,17 +104,54 @@ async function fetchTorrent(item) {
     const loc = res.headers.get('location') || '';
     if (loc.startsWith('magnet:')) return { magnet: loc };
     const res2 = await request(new URL(loc, item.downloadUrl).toString(), { timeout: 30000 });
-    if (!res2.ok) throw new Error(`torrent download ${res2.status}`);
+    if (!res2.ok) throw new Error(`torrent download ${res2.status}${await why(res2)}`);
     return { torrent: Buffer.from(await res2.arrayBuffer()) };
   }
-  if (!res.ok) throw new Error(`torrent download ${res.status}`);
+  if (!res.ok) throw new Error(`torrent download ${res.status}${await why(res)}`);
   const buf = Buffer.from(await res.arrayBuffer());
   if (buf[0] !== 0x64 /* 'd' */) throw new Error('Prowlarr did not return a .torrent file');
   return { torrent: buf };
+}
+
+// Short reason from an error response (Prowlarr sends JSON or text). Keys and links are stripped.
+async function why(res) {
+  try {
+    let t = (await res.text()).trim();
+    try {
+      const j = JSON.parse(t);
+      t = (Array.isArray(j) ? j.map((x) => x.errorMessage || x.message).join('; ') : j.message || j.error || j.title || t) || t;
+    } catch {
+      /* text */
+    }
+    t = redact(String(t)).replace(/https?:\/\/\S+/g, '[link]').replace(/\s+/g, ' ').slice(0, 240);
+    return t ? `: ${t}` : '';
+  } catch {
+    return '';
+  }
+}
+
+// Prowlarr's own recent warnings and errors (read only), to see why a search or download failed.
+async function recentLog() {
+  const c = cfg();
+  const res = await request(`${c.url}/api/v1/log?page=1&pageSize=40&sortKey=time&sortDirection=descending`, {
+    headers: { 'X-Api-Key': c.key, Accept: 'application/json' },
+  });
+  if (!res.ok) throw new Error(`Prowlarr log ${res.status}`);
+  const d = await res.json();
+  return (d.records || [])
+    .filter((r) => /warn|error|fatal/i.test(r.level || ''))
+    .slice(0, 15)
+    .map((r) => ({
+      time: r.time,
+      level: r.level,
+      logger: r.logger,
+      message: redact(String(r.message || '')).replace(/https?:\/\/\S+/g, '[link]').slice(0, 300),
+      exception: r.exception ? redact(String(r.exception).split('\n')[0]).replace(/https?:\/\/\S+/g, '[link]').slice(0, 200) : undefined,
+    }));
 }
 
 function pad(n) {
   return String(n).padStart(2, '0');
 }
 
-module.exports = { indexerIds, search, fetchTorrent };
+module.exports = { indexerIds, search, fetchTorrent, recentLog };
