@@ -186,7 +186,8 @@ class Subs {
   async fetchTurkish(m, videoName, size) {
     const base = translatorBase();
     const extra = encodeURIComponent(`filename=${encodeURIComponent(videoName)}${size ? `&videoSize=${size}` : ''}`);
-    const res = await request(`${base}/subtitles/${m.type}/${stremioId(m)}/${extra}.json`, { timeout: 30000 });
+    // 90 s: a translator on a free host may first have to wake up.
+    const res = await request(`${base}/subtitles/${m.type}/${stremioId(m)}/${extra}.json`, { timeout: 90000 });
     if (!res.ok) throw new Error(`translator list ${res.status}`);
     const list = (await res.json()).subtitles || [];
     const first = list.find((s) => s && s.url && /\/translate\//.test(s.url));
@@ -208,7 +209,7 @@ class Subs {
     if (!enabled()) return { enabled: false };
     const out = { enabled: true, suffix: `.${SUFFIX}.srt` };
     try {
-      const res = await request(`${translatorBase()}/manifest.json`, { timeout: 10000 });
+      const res = await request(`${translatorBase()}/manifest.json`, { timeout: 90000 });
       const mf = res.ok ? await res.json() : null;
       out.translator = res.ok ? { ok: true, name: mf && mf.name } : { ok: false, error: `HTTP ${res.status}` };
     } catch (err) {
