@@ -39,6 +39,7 @@ const dirs = { '/downloads/Film/': ['Film.2024.1080p.mkv', 'sample.mkv'], '/down
 const uploads = [];
 const lists = [];
 let translateCalls = 0;
+const translatedFrom = [];
 let complete = false;
 
 let delugeSrv, fbSrv, trSrv, Subs, store;
@@ -84,12 +85,14 @@ test.before(async () => {
     res.end();
   });
 
-  trSrv = await listen((req, res) => {
+  trSrv = await listen(async (req, res) => {
     const u = new URL(req.url, 'http://x');
     const m = u.pathname.match(/^\/CFG\/subtitles\/(movie|series)\/([^/]+)\/([^/]+)\.json$/);
     if (m) {
       lists.push({ type: m[1], id: m[2], extra: decodeURIComponent(m[3]) });
       res.writeHead(200, { 'Content-Type': 'application/json' });
+      // A title the translator has no source subtitle for.
+      if (m[2] === 'tt0000007') return res.end(JSON.stringify({ subtitles: [] }));
       // Like the real translator behind a proxy: links carry its public address.
       return res.end(JSON.stringify({ subtitles: [{ id: 'g1', lang: 'tur', url: `https://public.example/CFG/translate/std/U1JD.srt` }] }));
     }
@@ -101,6 +104,16 @@ test.before(async () => {
       }
       res.writeHead(200, { 'Content-Type': 'application/x-subrip', 'Cache-Control': 'public, max-age=86400' });
       return res.end(SRT);
+    }
+    // Translating a source given by address (the extra addon's subtitle, served by the seedbox addon).
+    const t = u.pathname.match(/^\/CFG\/translate\/std\/([A-Za-z0-9_-]+)\.srt$/);
+    if (t && t[1] !== 'U1JD') {
+      const src = Buffer.from(t[1], 'base64url').toString('utf8');
+      translatedFrom.push(src);
+      const got = await fetch(src);
+      const text = got.ok ? await got.text() : '';
+      res.writeHead(200, { 'Content-Type': 'application/x-subrip', 'Cache-Control': 'public, max-age=86400' });
+      return res.end(text.replace('Good morning', 'Günaydın'));
     }
     if (u.pathname === '/CFG/manifest.json') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -222,4 +235,121 @@ test('sync on but alass missing: the subtitle is still written, unsynced, with t
     process.env.SUBS_SYNC = 'off';
     delete process.env.ALASS_PATH;
   }
+});
+
+// --- The extra subtitle addon (e.g. a personal Subtito link) ---
+const KEY = 'ak_SECRETKEY123';
+const extraLists = [];
+const cp1254Vtt = Buffer.concat([
+  Buffer.from('WEBVTT\n\nNOTE made by hand\n\n00:01.000 --> 00:02.500 align:start\n<i>', 'latin1'),
+  Buffer.from([0x47, 0xfc, 0x6e, 0x61, 0x79, 0x64, 0xfd, 0x6e]), // "Günaydın" in the Turkish Windows code page
+  Buffer.from('</i>\n\n01:00:03.000 --> 01:00:04.000\nNas', 'latin1'),
+  Buffer.from([0xfd, 0x6c, 0x73, 0xfd, 0x6e]), // "ılsın"
+  Buffer.from('?\n', 'latin1'),
+]);
+const ENG = '1\n00:00:05,000 --> 00:00:06,000\nGood morning\n';
+
+test('extra addon: its Turkish subtitle is used as it is; otherwise its English one is translated; the key never shows', async (t) => {
+  const zlib = require('node:zlib');
+  const exSrv = await listen((req, res) => {
+    const u = new URL(req.url, 'http://x');
+    if (!u.pathname.startsWith(`/api/p/${KEY}/`)) { res.writeHead(403); return res.end(); }
+    const p = u.pathname.slice(`/api/p/${KEY}`.length);
+    const base = `http://127.0.0.1:${exSrv.address().port}/api/p/${KEY}`;
+    if (p === '/manifest.json') { res.writeHead(200); return res.end(JSON.stringify({ name: 'Fake Subs' })); }
+    extraLists.push(p);
+    const send = (subs) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ subtitles: subs })); };
+    // tt0000006: answers only without the file name part.
+    if (p === '/subtitles/movie/tt0000006.json') return send([{ id: 'a', lang: 'eng', url: `${base}/f/en6.srt` }, { id: 'b', lang: 'tur', url: `${base}/f/broken.srt` }, { id: 'c', lang: 'Turkish', url: `${base}/f/tr6.vtt` }]);
+    if (p.startsWith('/subtitles/movie/tt0000007/')) return send([{ id: 'd', lang: 'fre', url: `${base}/f/fr7.srt` }, { id: 'e', lang: 'en', url: `${base}/f/en7.srt.gz` }]);
+    if (p === '/f/tr6.vtt') { res.writeHead(200); return res.end(cp1254Vtt); }
+    if (p === '/f/broken.srt') { res.writeHead(200); return res.end('<html>error</html>'); }
+    if (p === '/f/en7.srt.gz') { res.writeHead(200); return res.end(zlib.gzipSync(ENG)); }
+    if (p === '/f/fr7.srt') { res.writeHead(200); return res.end('1\n00:00:05,000 --> 00:00:06,000\nBonjour\n'); }
+    res.writeHead(404);
+    res.end();
+  });
+  const extra = require('../src/extra');
+  // Stands in for the seedbox addon's /subsrc route, which the translator reads the source from.
+  const selfSrv = await listen((req, res) => extra.serve(req, res, req.url.split('/').pop()));
+  t.after(() => { exSrv.close(); selfSrv.close(); delete process.env.SUBS_EXTRA_ADDON_URL; delete process.env.SUBS_SOURCE_BASE; });
+  process.env.SUBS_EXTRA_ADDON_URL = `http://127.0.0.1:${exSrv.address().port}/api/p/${KEY}/manifest.json`;
+  process.env.SUBS_SOURCE_BASE = `http://127.0.0.1:${selfSrv.address().port}`;
+  const logs = [];
+  const origLog = console.log;
+  console.log = (...a) => { logs.push(a.join(' ')); origLog(...a); };
+  const errors = [];
+  try {
+    dirs['/downloads/Six/'] = ['Six.mkv'];
+    dirs['/downloads/Seven/'] = ['Seven.mkv'];
+    torrents.fff = { name: 'Six', progress: 100, is_finished: true, save_path: '/home/u/downloads', files: [{ path: 'Six/Six.mkv', size: 1e9 }] };
+    torrents.ggg = { name: 'Seven', progress: 100, is_finished: true, save_path: '/home/u/downloads', files: [{ path: 'Seven/Seven.mkv', size: 1e9 }] };
+    const subs = new Subs(store, (where, err) => errors.push(`${where}: ${err.message}`));
+    const calls = translateCalls;
+    const host = `127.0.0.1:${exSrv.address().port}`;
+
+    // 1. Turkish subtitle at the extra addon (VTT, old Turkish code page): written as SRT, no translation.
+    subs.want('fff', { type: 'movie', imdb: 'tt0000006' });
+    await due(subs);
+    assert.strictEqual(uploads.at(-1).path, '/downloads/Six/Six.tr.srt');
+    assert.strictEqual(uploads.at(-1).body, '1\n00:00:01,000 --> 00:00:02,500\nGünaydın\n\n2\n01:00:03,000 --> 01:00:04,000\nNasılsın?\n');
+    assert.strictEqual(store.data.subs.fff.metas.tt0000006.result, `written from ${host} (Turkish)`);
+    assert.strictEqual(translateCalls, calls, 'translator not asked');
+    assert.strictEqual(translatedFrom.length, 0);
+    assert.ok(extraLists.some((p) => decodeURIComponent(p).startsWith('/subtitles/movie/tt0000006/filename=Six.mkv')), 'asked with the file name first');
+
+    // 2. No Turkish there and no source at the translator: its English subtitle (gzipped) is translated,
+    //    fetched by the translator from the seedbox addon, never from the extra addon.
+    subs.want('ggg', { type: 'movie', imdb: 'tt0000007' });
+    await due(subs);
+    assert.strictEqual(uploads.at(-1).path, '/downloads/Seven/Seven.tr.srt');
+    assert.strictEqual(uploads.at(-1).body, ENG.replace('Good morning', 'Günaydın'));
+    assert.strictEqual(store.data.subs.ggg.metas.tt0000007.result, `written (translated from ${host})`);
+    assert.strictEqual(translatedFrom.length, 1);
+    assert.match(translatedFrom[0], new RegExp(`^http://127\\.0\\.0\\.1:${selfSrv.address().port}/subsrc/[0-9a-f]{40}\\.srt$`));
+
+    // 3. The kept source is not served to requests that came through the public web proxy.
+    const viaProxy = await fetch(translatedFrom[0], { headers: { 'X-Forwarded-For': '1.2.3.4' } });
+    assert.strictEqual(viaProxy.status, 404);
+    assert.strictEqual((await fetch(translatedFrom[0])).status, 200);
+    assert.strictEqual((await fetch(translatedFrom[0].replace(/[0-9a-f]{40}/, '0'.repeat(40)))).status, 404);
+
+    // 4. The check page shows the host and that it answers.
+    const c = await subs.check();
+    assert.deepStrictEqual(c.extraAddon, { host, ok: true, name: 'Fake Subs' });
+
+    // 5. Extra addon down: the translator path still works, the error names only the host.
+    exSrv.close();
+    exSrv.closeAllConnections();
+    dirs['/downloads/Film2/'] = ['Film2.mkv'];
+    torrents.hhh = { name: 'Film2', progress: 100, is_finished: true, save_path: '/home/u/downloads', files: [{ path: 'Film2/Film2.mkv', size: 1e9 }] };
+    subs.want('hhh', { type: 'movie', imdb: 'tt0000008' });
+    await due(subs);
+    assert.strictEqual(uploads.at(-1).path, '/downloads/Film2/Film2.tr.srt');
+    assert.strictEqual(store.data.subs.hhh.metas.tt0000008.result, 'written');
+    assert.match(errors.join('\n'), new RegExp(`subtitle: ${host.replace(/\./g, '\\.')} did not answer`));
+    const c2 = await subs.check();
+    assert.strictEqual(c2.extraAddon.ok, false);
+
+    // The personal key appears in no log line, status, result or check answer.
+    const seen = JSON.stringify({ logs, errors, recent: subs.recent, data: store.data.subs, c, c2 });
+    assert.ok(!seen.includes(KEY), 'key leaked');
+  } finally {
+    console.log = origLog;
+  }
+});
+
+test('extra addon helpers: language names, VTT to SRT, broken link setting', async () => {
+  const extra = require('../src/extra');
+  for (const l of ['tr', 'tur', 'TUR', 'Turkish', 'tr-TR', 'Türkçe']) assert.ok(extra.isTurkish(l), l);
+  for (const l of ['eng', 'turkmen', 'tk', '']) assert.ok(!extra.isTurkish(l), l);
+  assert.strictEqual(extra.toSrt('WEBVTT\n\n1\n00:00:01.000 --> 00:00:02.000\nHi\n'), '1\n00:00:01,000 --> 00:00:02,000\nHi\n');
+  process.env.SUBS_EXTRA_ADDON_URL = 'not a link';
+  try {
+    assert.strictEqual(extra.enabled(), false);
+    assert.deepStrictEqual(await extra.check(), { ok: false, error: 'SUBS_EXTRA_ADDON_URL is not an http(s) link' });
+  } finally {
+    delete process.env.SUBS_EXTRA_ADDON_URL;
+  }
+  assert.strictEqual(await extra.check(), undefined);
 });

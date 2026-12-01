@@ -11,6 +11,7 @@ const { infoHash, magnetHash } = require('./torrent');
 const { quality, tags, episodeMatch, pickFile, humanSize, rankScore } = require('./select');
 const { Store } = require('./store');
 const { Subs } = require('./subs');
+const extra = require('./extra');
 const { request, redact } = require('./http');
 const pkg = require('../package.json');
 
@@ -320,6 +321,8 @@ async function handle(req, res) {
     return res.end();
   }
   if (parts[0] === 'health' && parts.length === 1) return json(res, 200, { ok: true, version: pkg.version });
+  // A subtitle kept for the translator (internal network only, unguessable name, see extra.js).
+  if (parts[0] === 'subsrc' && parts.length === 2) return extra.serve(req, res, parts[1]);
   // Everything else needs the secret token as the first path part.
   if (!TOKEN || parts[0] !== TOKEN) return json(res, 404, { error: 'not found' });
   const rest = parts.slice(1);

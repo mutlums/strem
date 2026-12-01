@@ -23,6 +23,12 @@ oynatıcı dosyayı doğrudan seedbox'tan çeker.
   ona göre (önce İngilizce, "forced" izler atlanır), yoksa filmin sesine göre. Düşük öncelikte, sırayla çalışır.
   Hizalama başarısız olursa ya da sonuç tutarsızsa (10 dakikadan büyük kayma, eksilen satır) hizalanmamış dosya yazılır.
   Kapatmak için `SUBS_SYNC=off`. Gereken ffmpeg ve alass, depodaki `Dockerfile` ile imaja girer.
+- Ek altyazı eklentisi (isteğe bağlı): `SUBS_EXTRA_ADDON_URL` herhangi bir Stremio altyazı eklentisinin linki
+  (ör. kişisel Subtito linki). Orada Türkçe altyazı varsa çevirmeden, olduğu gibi (senkronlanarak) yazılır.
+  Yoksa ve çevirmen kaynak bulamazsa, o eklentinin altyazısı (önce İngilizce) çevrilir: eklenti dosyayı kendisi
+  indirir ve çevirmene iç ağdan, tahmin edilemez bir adresle (`/subsrc/<id>.srt`) verir; kişisel link çevirmene,
+  loglara ve durum sayfasına gitmez (yalnız alan adı görünür). Çevirmenin `ALLOWED_SUB_HOSTS` listesinde
+  `nuvio-seedbox` olmalı. Kurulum: `deploy/extra-addon-update.sh`.
 - Daha önce inmiş bir film için: Nuvio'da hazır (⚡) satırına bir kez dokunmak yeter.
 - Durum: `/<ADDON_TOKEN>/status` → `subtitles`; kurulum kontrolü: `/<ADDON_TOKEN>/check` → `subtitles`.
 

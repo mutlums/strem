@@ -9,6 +9,8 @@
 // TRANSLATOR_URL: the translator addon's link, as installed in Nuvio (".../manifest.json" may stay on),
 // best with the internal Docker address, e.g. http://nuvio-altyazi:7000/<settings>  or  http://nuvio-altyazi:7000/tr
 // Empty = this feature is off.
+// SUBS_EXTRA_ADDON_URL (optional): one more subtitle addon, see extra.js. Its Turkish subtitle is used
+// without translation; else its subtitle is a translation source when the translator has none.
 
 const path = require('path');
 const { request, redact } = require('./http');
@@ -16,6 +18,7 @@ const deluge = require('./deluge');
 const filebrowser = require('./filebrowser');
 const { pickFile } = require('./select');
 const sync = require('./sync');
+const extra = require('./extra');
 
 const SUFFIX = (process.env.SUBS_LANG_SUFFIX || 'tr').replace(/^\.+|\.+$/g, '');
 const POLL_MS = parseInt(process.env.SUBS_POLL_MS, 10) || 60000;
@@ -185,7 +188,7 @@ class Subs {
         }
       }
       const out = await filebrowser.upload(path.posix.join(dir, sidecarName(videoName)), Buffer.from(text, 'utf8'));
-      m.result = out === 'exists' ? 'already there' : `written${how}`;
+      m.result = out === 'exists' ? 'already there' : `written${got.via || ''}${how}`;
       this.note(videoName, m.result);
       this.store.save();
     } catch (err) {
@@ -194,20 +197,41 @@ class Subs {
     }
   }
 
-  // Ask the translator addon like a player would (with the file name, so it picks a subtitle in sync),
-  // then download its first Turkish subtitle. Only a complete translation is returned.
+  // First the extra subtitle addon, if set: a Turkish subtitle there is used as it is.
+  // Then the translator addon, asked like a player would (with the file name, so it picks a subtitle in sync);
+  // if it has no source subtitle, the extra addon's subtitle is translated. Only a complete translation is returned.
   async fetchTurkish(m, videoName, size) {
     const base = translatorBase();
-    const extra = encodeURIComponent(`filename=${encodeURIComponent(videoName)}${size ? `&videoSize=${size}` : ''}`);
+    const extraPart = encodeURIComponent(`filename=${encodeURIComponent(videoName)}${size ? `&videoSize=${size}` : ''}`);
+    let extraSubs = [];
+    if (extra.enabled()) {
+      try {
+        extraSubs = await extra.list(m.type, stremioId(m), extraPart);
+        const tr = await extra.turkish(extraSubs);
+        if (tr) return { srt: tr, via: ` from ${extra.host()} (Turkish)` };
+      } catch (err) {
+        this.logError('subtitle', err); // the message names the host only
+      }
+    }
     // 90 s: a translator on a free host may first have to wake up.
-    const res = await request(`${base}/subtitles/${m.type}/${stremioId(m)}/${extra}.json`, { timeout: 90000 });
+    const res = await request(`${base}/subtitles/${m.type}/${stremioId(m)}/${extraPart}.json`, { timeout: 90000 });
     if (!res.ok) throw new Error(`translator list ${res.status}`);
     const list = (await res.json()).subtitles || [];
     const first = list.find((s) => s && s.url && /\/translate\//.test(s.url));
-    if (!first) return { srt: '', why: 'no source subtitle for this title' };
-    // The translator writes links with its public address; use the address we reach it at instead.
-    const u = new URL(first.url);
-    const url = base + u.pathname.slice(u.pathname.indexOf('/translate/')) + u.search;
+    let url;
+    let via = '';
+    if (first) {
+      // The translator writes links with its public address; use the address we reach it at instead.
+      const u = new URL(first.url);
+      url = base + u.pathname.slice(u.pathname.indexOf('/translate/')) + u.search;
+    } else if (extraSubs.length) {
+      const src = await extra.source(extraSubs);
+      if (src) {
+        url = `${base}/translate/std/${Buffer.from(extra.keep(src)).toString('base64url')}.srt`;
+        via = ` (translated from ${extra.host()})`;
+      }
+    }
+    if (!url) return { srt: '', why: 'no source subtitle for this title' };
     const sub = await request(url, { timeout: TRANSLATE_TIMEOUT_MS });
     if (!sub.ok) throw new Error(`translator subtitle ${sub.status}`);
     const text = await sub.text();
@@ -215,7 +239,7 @@ class Subs {
     const complete = /max-age=[1-9]/.test(sub.headers.get('cache-control') || '');
     if (!complete) return { srt: '', why: 'translation still running or failed' };
     if (!/-->/.test(text)) return { srt: '', why: 'answer is not a subtitle' };
-    return { srt: text };
+    return { srt: text, via };
   }
 
   async check() {
@@ -233,6 +257,8 @@ class Subs {
     } catch (err) {
       out.translator = { ok: false, error: redact(err.message) };
     }
+    const ex = await extra.check();
+    if (ex) out.extraAddon = ex;
     try {
       out.filebrowserCanWrite = await filebrowser.canCreate();
     } catch (err) {
