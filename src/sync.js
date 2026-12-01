@@ -66,7 +66,7 @@ async function tools() {
   if (toolsOk !== null && toolsKey === key) return toolsOk;
   toolsKey = key;
   const checks = await Promise.all([
-    run(bin('alass'), ['--version'], { timeout: 15000, nice: false }),
+    run(bin('alass'), ['--help'], { timeout: 15000, nice: false }),
     run(bin('ffmpeg'), ['-version'], { timeout: 15000, nice: false }),
     run(bin('ffprobe'), ['-version'], { timeout: 15000, nice: false }),
   ]);

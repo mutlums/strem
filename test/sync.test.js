@@ -82,7 +82,7 @@ test('sync against the video', { skip: !hasFfmpeg && 'ffmpeg not installed' }, a
   fs.writeFileSync(fakeAlass, `#!/usr/bin/env node
 const fs = require('fs');
 const a = process.argv.slice(2);
-if (a[0] === '--version') { console.log('alass 2.0.0'); process.exit(0); }
+if (a[0] === '--version' || a[0] === '--help') { console.log('alass 2.0.0'); process.exit(0); }
 const [ref, input, output] = a;
 const shift = parseInt(process.env.FAKE_SHIFT_MS || '-2000', 10);
 fs.writeFileSync(${JSON.stringify(record)}, JSON.stringify({ ext: ref.split('.').pop(), size: fs.statSync(ref).size, text: ref.endsWith('.srt') ? fs.readFileSync(ref, 'utf8') : '' }));

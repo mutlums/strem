@@ -19,6 +19,10 @@ oynatıcı dosyayı doğrudan seedbox'tan çeker.
 - Her video için bir kez çeviri. Yanında zaten Türkçe altyazı varsa dokunmaz, üzerine yazmaz.
 - Çeviri yarım kalırsa (uzun film) yazmaz, 5 dk / 30 dk / 6 sa sonra tekrar dener (çevirmen önbelleğinden gelir).
 - Sezon paketinde sadece tıklanan bölüme yazar.
+- Otomatik senkron: yazmadan önce altyazıyı videoya hizalar (alass). Videonun içinde metin altyazı varsa
+  ona göre (önce İngilizce, "forced" izler atlanır), yoksa filmin sesine göre. Düşük öncelikte, sırayla çalışır.
+  Hizalama başarısız olursa ya da sonuç tutarsızsa (10 dakikadan büyük kayma, eksilen satır) hizalanmamış dosya yazılır.
+  Kapatmak için `SUBS_SYNC=off`. Gereken ffmpeg ve alass, depodaki `Dockerfile` ile imaja girer.
 - Daha önce inmiş bir film için: Nuvio'da hazır (⚡) satırına bir kez dokunmak yeter.
 - Durum: `/<ADDON_TOKEN>/status` → `subtitles`; kurulum kontrolü: `/<ADDON_TOKEN>/check` → `subtitles`.
 
