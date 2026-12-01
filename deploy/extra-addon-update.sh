@@ -14,7 +14,7 @@
 #     extra addon with a known film. A failure of 1-4 puts the backup back. The extra addon not answering
 #     does not (the rest keeps working); it is reported.
 set -euo pipefail
-REF="${REF:-8ef048259a982f6bdb7c7089f2018cf249bb0259}"
+REF="${REF:-941ec67d9216b88ff6a12f40118d18ee840fafd4}"
 RAW="https://raw.githubusercontent.com/mutlums/strem/$REF"
 DIR="$HOME/apps/nuvio"
 APP="$DIR/seedbox-app"
@@ -37,7 +37,7 @@ prowlarr.js d08b022bea96f2faf82c6081597246acd5bd9cdbd2376923490cc8f2f990c5e3
 select.js 21bc679a35bcf9234caeee3e4bddfbe82e3243e16a0649175cd76b07235f59f7
 server.js 3414135185b18c591765aa2c2247b0d18af9c91103301916270219dcc3763428
 store.js 18c179deb20201ad86847f8422c2c2b86a9111269b912fb23c31d07da7c7cd68
-subs.js 91677d2c4d0566773b522d5e5dbdd405532248467f3e7827ab3a7f3e4fd77568
+subs.js 24c074d9126e342b342149bb45a2c307fe619a36068b8fd6b1fbf580aa4892c9
 sync.js dc29b4592590544b09446c536f361b5ff940ac904d475bc8b4e94f79a890a52d
 torrent.js d60326d33a41f3b3a0e1b188a93534f94ee61fee87c280d8d711b47651498c2c
 Dockerfile 6faa791e2ffc8c974f530e87f7857dab95b94da585c670aeb85b56e7c7f6d297
@@ -69,6 +69,7 @@ store.js 18c179deb20201ad86847f8422c2c2b86a9111269b912fb23c31d07da7c7cd68
 store.js 4d9d6fb8239fc7dca7ca26f7d525dce6992ac2d21b95be03171bc99609d7962c
 subs.js 886c201c00987bc3137ef6acd4feb78cd1c6b66e1760004433ebc4eb6388af69
 subs.js 91677d2c4d0566773b522d5e5dbdd405532248467f3e7827ab3a7f3e4fd77568
+subs.js 24c074d9126e342b342149bb45a2c307fe619a36068b8fd6b1fbf580aa4892c9
 subs.js ac759a527efddd56c28d51feb72d1e4eaacedf5e4edc2e3177610d396840dc25
 subs.js c2cb2973301ff79d9483c56e0c9c53311dcabdea165bbcade8c25ae63539373f
 sync.js db7b5936c3a183cd58334b9a94ce6afc5d57b952f679c72380c2af17dae382db
@@ -246,8 +247,8 @@ docker exec "$SVC" node -e '
 
 echo "== 6/6 Done"
 if grep -q '^SUBS_EXTRA_ADDON_URL=.' "$SENV"; then
-  echo "  New downloads: a Turkish subtitle from the extra addon is used as it is (synced); without one, its subtitle"
-  echo "  is translated when the translator has no source of its own."
+  echo "  New downloads: a Turkish subtitle from the extra addon is used as it is (synced); without one, its own"
+  echo "  subtitle is translated; the translator's own source only when the extra addon has nothing."
 else
   echo "  The code is in, but no extra addon link is set. Write the link alone on one line to"
   echo "  ~/apps/nuvio/extra-addon-url.txt and run this same command again."
