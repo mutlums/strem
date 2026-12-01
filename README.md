@@ -96,6 +96,7 @@ Gemini'nin günlük ücretsiz kotası (Flash, sonra Flash-Lite) dolunca çeviri 
 
 - Başka bir model için `OPENROUTER_PRIMARY_MODEL` gir, kapatmak için `off` yaz.
 - `GEMINI_API_KEY` boş bırakılabilir: sadece `OPENROUTER_API_KEY` varsa kısa `/tr` linki yine açılır ve çeviri yalnızca OpenRouter ile yapılır (önce Luna, sonra ücretsiz OpenRouter modelleri, Gemini hiç denenmez). Yer tutucu bir Gemini anahtarı yazmaya gerek yok.
+- `EXTERNAL_PASSWORD`: sadece dışarıdan, bir proxy (Traefik, Cloudflare) üzerinden gelen isteklere şifre sorar. Aynı Docker ağındaki başka bir konteyner (ör. seedbox eklentisi, `http://nuvio-altyazi:7000/tr`) şifresiz kısa linki kullanmaya devam eder. Dışarıdan kurmak için `/configure` sayfasında bu şifreyi gir.
 - Dakikadaki istek sınırı `OPENROUTER_PRIMARY_RPM` (varsayılan 60).
 
 ## İkinci altyazı kaynağı (Wyzie)

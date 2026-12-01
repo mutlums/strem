@@ -22,6 +22,21 @@ const WAIT_MS = parseInt(process.env.TRANSLATE_WAIT_MS, 10) || 100000;
 const PREWARM = process.env.PREWARM !== 'false';
 const GEMINI_SERVER_KEY = (process.env.GEMINI_API_KEY || '').trim();
 const ADDON_PASSWORD = process.env.ADDON_PASSWORD || '';
+// Password only for requests that came in through a reverse proxy (Traefik, Cloudflare, ...). Requests
+// straight from another container (e.g. http://nuvio-altyazi:7000/tr) keep the short link without it.
+const EXTERNAL_PASSWORD = (process.env.EXTERNAL_PASSWORD || '').trim();
+
+// A proxy always adds one of these; a container calling us directly sends none.
+function viaProxy(req) {
+  const h = (req && req.headers) || {};
+  return Boolean(h['x-forwarded-for'] || h['x-forwarded-host'] || h['x-real-ip'] || h.forwarded || h['cf-connecting-ip']);
+}
+
+// The password this request needs to use the server key ('' = none).
+function passwordFor(req) {
+  if (ADDON_PASSWORD) return ADDON_PASSWORD;
+  return EXTERNAL_PASSWORD && viaProxy(req) ? EXTERNAL_PASSWORD : '';
+}
 // With GEMINI_API_KEY set and no ADDON_PASSWORD, the short link (no settings in the URL) uses default settings.
 const SHORT_LINK_CFG = encodeConfig({});
 // Batches sent at once per translation. The per-key pacer in translator.js keeps this within the free-tier rate.
@@ -70,9 +85,10 @@ function manifest(cfg) {
   };
 }
 
-function resolveApiKey(cfg) {
+function resolveApiKey(cfg, req) {
   if (cfg.key) return cfg.key;
-  if (SERVER_KEY && (!ADDON_PASSWORD || cfg.pass === ADDON_PASSWORD)) return SERVER_KEY;
+  const pw = passwordFor(req);
+  if (SERVER_KEY && (!pw || cfg.pass === pw)) return SERVER_KEY;
   return '';
 }
 
@@ -237,7 +253,7 @@ function partialSrt(job) {
 // ---- handlers -----------------------------------------------------------------
 
 async function handleSubtitles(req, res, cfgStr, cfg, type, id, extra) {
-  const apiKey = resolveApiKey(cfg);
+  const apiKey = resolveApiKey(cfg, req);
   let list = [];
   let sourceError = '';
   try {
@@ -294,7 +310,7 @@ async function handleTranslate(req, res, cfg, encodedUrl, style = 'std') {
   }
   if (!isAllowedSubUrl(srcUrl)) return send(res, 400, 'Bad subtitle URL', 'text/plain');
 
-  const apiKey = resolveApiKey(cfg);
+  const apiKey = resolveApiKey(cfg, req);
   if (!apiKey) return srt(errorSrt('Gemini API anahtarı yok. Eklentiyi ayar sayfasından yeniden kur.'), { 'Cache-Control': 'no-store' });
 
   const job = startJob(srcUrl, cfg, apiKey, style === 'kr' ? 'kr' : 'std');
@@ -332,7 +348,7 @@ async function handleTestKey(req, res) {
     return send(res, 400, { ok: false, error: 'Geçersiz istek' });
   }
   const cfg = decodeConfig(encodeConfig(input)) || {};
-  const apiKey = resolveApiKey(cfg);
+  const apiKey = resolveApiKey(cfg, req);
   if (!apiKey) return send(res, 200, { ok: false, error: 'API anahtarı girilmedi (ya da sunucu şifresi yanlış).' });
   try {
     const noGemini = apiKey === NO_GEMINI;
@@ -362,12 +378,12 @@ async function router(req, res) {
 
   if (req.method === 'POST' && url.pathname === '/api/test') return handleTestKey(req, res);
   if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: 'method not allowed' });
-  if (SERVER_KEY && !ADDON_PASSWORD && (parts[0] === 'manifest.json' || parts[0] === 'subtitles')) {
+  if (SERVER_KEY && !passwordFor(req) && (parts[0] === 'manifest.json' || parts[0] === 'subtitles')) {
     rawParts.unshift(SHORT_LINK_CFG);
     parts.unshift(SHORT_LINK_CFG);
   }
   // /tr/manifest.json: same as the short link, under a fresh URL (helps when a proxy like AIOStreams cached old answers).
-  if (SERVER_KEY && !ADDON_PASSWORD && parts[0] === 'tr' && parts.length > 1) {
+  if (SERVER_KEY && !passwordFor(req) && parts[0] === 'tr' && parts.length > 1) {
     rawParts[0] = SHORT_LINK_CFG;
     parts[0] = SHORT_LINK_CFG;
   }
@@ -379,7 +395,7 @@ async function router(req, res) {
   }
   if (parts[0] === 'configure' || parts[1] === 'configure') {
     const cfg = parts[1] === 'configure' ? decodeConfig(parts[0]) : null;
-    return send(res, 200, configurePage({ cfg, serverKey: Boolean(SERVER_KEY), needsPassword: Boolean(SERVER_KEY && ADDON_PASSWORD), defaultModel: DEFAULT_MODEL }), 'text/html; charset=utf-8');
+    return send(res, 200, configurePage({ cfg, serverKey: Boolean(SERVER_KEY), needsPassword: Boolean(SERVER_KEY && passwordFor(req)), defaultModel: DEFAULT_MODEL }), 'text/html; charset=utf-8');
   }
   if (parts[0] === 'manifest.json') return send(res, 200, manifest(null));
   // Installed from the bare /manifest.json (no settings in the link): explain the fix in the player instead of a 404.
@@ -391,7 +407,7 @@ async function router(req, res) {
   }
   if (parts[0] === 'setup-needed.srt') {
     // With a server key this link is only reached from an old answer a proxy (e.g. AIOStreams) still holds in its cache.
-    const msg = SERVER_KEY && !ADDON_PASSWORD ? STALE_MESSAGE : SETUP_MESSAGE;
+    const msg = SERVER_KEY && !passwordFor(req) ? STALE_MESSAGE : SETUP_MESSAGE;
     return send(res, 200, errorSrt(msg), 'application/x-subrip; charset=utf-8', { 'Cache-Control': 'no-store' });
   }
 
@@ -466,6 +482,7 @@ if (require.main === module) {
     console.log(`Gemini subtitle translator listening on http://localhost:${PORT}`);
     console.log(`Configure page: http://localhost:${PORT}/configure`);
     console.log(`OpenRouter first choice: ${OPENROUTER_KEY && OPENROUTER_PRIMARY ? OPENROUTER_PRIMARY : 'off'}`);
+    console.log(`Password for proxied requests: ${ADDON_PASSWORD ? 'all requests (ADDON_PASSWORD)' : EXTERNAL_PASSWORD ? 'on (EXTERNAL_PASSWORD), direct container requests keep the short link' : 'off'}`);
     console.log(`Gemini server key: ${GEMINI_SERVER_KEY ? 'on' : OPENROUTER_ONLY ? 'none, OpenRouter only (short link on)' : 'none'}`);
     console.log(`Second subtitle source (Wyzie): ${WYZIE_KEY ? 'on' : 'off (no WYZIE_API_KEY)'}`);
     console.log(`OpenRouter fallback: ${OPENROUTER_KEY && OPENROUTER_MODEL ? `on (${OPENROUTER_MODEL})` : 'off (no OPENROUTER_API_KEY)'}`);

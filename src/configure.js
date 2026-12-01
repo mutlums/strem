@@ -57,7 +57,7 @@ function configurePage({ cfg, serverKey, needsPassword, defaultModel }) {
     <label for="key">Gemini API anahtarı</label>
     <input id="key" type="password" autocomplete="off" placeholder="${serverKey ? 'Boş bırakırsan sunucudaki anahtar kullanılır' : 'AIza…'}">
     <small>Ücretsiz anahtarı <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>'dan alabilirsin. Anahtar sadece eklenti linkinin içinde durur, bu linki kimseyle paylaşma.</small>
-    ${needsPassword ? `<label for="pass">Sunucu şifresi</label><input id="pass" type="password" autocomplete="off"><small>Sunucudaki anahtarı kullanmak için ADDON_PASSWORD değeri.</small>` : ''}
+    ${needsPassword ? `<label for="pass">Sunucu şifresi</label><input id="pass" type="password" autocomplete="off"><small>Sunucudaki anahtarı kullanmak için ADDON_PASSWORD (ya da dış erişim için EXTERNAL_PASSWORD) değeri.</small>` : ''}
 
     <label for="lang">Çeviri dili</label>
     <select id="lang">${langOptions}</select>
