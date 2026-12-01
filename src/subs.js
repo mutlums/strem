@@ -96,7 +96,8 @@ class Subs {
     if (old) {
       // Done before the extra subtitle addon was set up: look once more, so its Turkish files can be added
       // (existing files stay as they are).
-      if (old.result && old.v !== 2 && extra.enabled() && !/^(gave up|torrent gone|no matching)/.test(old.result)) {
+      // Not when the old file already is the extra addon's ready Turkish one (older versions named it .tr.srt).
+      if (old.result && old.v !== 2 && extra.enabled() && !/^(gave up|torrent gone|no matching)/.test(old.result) && !/\(Turkish\)/.test(old.result)) {
         Object.assign(old, { result: '', tries: 0, next: 0 });
         this.store.save();
         setImmediate(() => this.tick());

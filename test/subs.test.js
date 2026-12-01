@@ -355,6 +355,13 @@ test('extra addon: ready Turkish files as they are, a translation only when ther
     await due(subs);
     assert.deepStrictEqual(written('Eleven'), ['Eleven.Subtito.tr.srt']);
 
+    // 6b. Written by an older version from the extra addon's ready Turkish one (named .tr.srt then): left alone.
+    add('mmm', 'Thirteen', ['Thirteen.tr.srt']);
+    store.data.subs.mmm = { since: Date.now(), metas: { tt0000011: { type: 'movie', imdb: 'tt0000011', tries: 0, next: 0, result: `written from ${host} (Turkish)` } } };
+    subs.want('mmm', { type: 'movie', imdb: 'tt0000011' });
+    await due(subs);
+    assert.deepStrictEqual(written('Thirteen'), []);
+
     // 7. "always": one ready Turkish subtitle plus a translation from the translator's own source.
     process.env.SUBS_SECOND_TRACK = 'always';
     add('lll', 'Twelve');
