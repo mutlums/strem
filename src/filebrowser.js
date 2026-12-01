@@ -109,6 +109,14 @@ async function rawFile(diskPath, range) {
   return authed(`/api/raw${encodePath(path)}?inline=true`, { headers: range ? { Range: range } : {}, timeout: 60000 });
 }
 
+// For ffmpeg (automatic subtitle sync): the file's raw address and the login header to send with it.
+// A fresh login, so the token lasts for the whole read (Filebrowser's default is 2 hours).
+async function rawSource(diskPath) {
+  const path = await resolvePath(diskPath);
+  if (!jwt || Date.now() - jwtAt > 10 * 60e3) await login();
+  return { url: `${base()}/api/raw${encodePath(path)}`, headers: { 'X-Auth': jwt } };
+}
+
 // Names in one Filebrowser folder (Filebrowser path), or null if the folder isn't there (yet).
 async function listDir(dirPath) {
   const res = await authed(`/api/resources${encodePath(dirPath.replace(/\/?$/, '/'))}`);
@@ -157,4 +165,4 @@ function _reset() {
   shareCache.clear();
 }
 
-module.exports = { info, shareLink, rawFile, toFilebrowserPath, resolvePath, listDir, upload, canCreate, _reset };
+module.exports = { info, rawSource, shareLink, rawFile, toFilebrowserPath, resolvePath, listDir, upload, canCreate, _reset };

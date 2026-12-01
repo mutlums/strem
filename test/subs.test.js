@@ -120,6 +120,7 @@ test.before(async () => {
     DELUGE_PATH_PREFIX: '/home/u/downloads',
     FILEBROWSER_PATH_PREFIX: '/downloads',
     TRANSLATOR_URL: `${p(trSrv)}/CFG/manifest.json`,
+    SUBS_SYNC: 'off', // sync has its own test
   });
   ({ Subs } = require('../src/subs'));
   const { Store } = require('../src/store');
@@ -201,5 +202,24 @@ test('without TRANSLATOR_URL nothing is remembered', async () => {
     assert.deepStrictEqual(await subs.check(), { enabled: false });
   } finally {
     process.env.TRANSLATOR_URL = saved;
+  }
+});
+
+test('sync on but alass missing: the subtitle is still written, unsynced, with the reason', async () => {
+  process.env.SUBS_SYNC = 'on';
+  process.env.ALASS_PATH = '/nonexistent/alass';
+  try {
+    dirs['/downloads/Late/'] = ['Late.mkv'];
+    torrents.eee = { name: 'Late', progress: 100, is_finished: true, save_path: '/home/u/downloads', files: [{ path: 'Late/Late.mkv', size: 1e9 }] };
+    const subs = new Subs(store);
+    subs.want('eee', { type: 'movie', imdb: 'tt0000005' });
+    await due(subs);
+    assert.strictEqual(uploads.at(-1).path, '/downloads/Late/Late.tr.srt');
+    assert.strictEqual(uploads.at(-1).body, SRT);
+    assert.match(store.data.subs.eee.metas.tt0000005.result, /^written \(not synced: alass not installed\)$/);
+    assert.match((await subs.check()).sync, /unavailable \(alass not installed\)/);
+  } finally {
+    process.env.SUBS_SYNC = 'off';
+    delete process.env.ALASS_PATH;
   }
 });

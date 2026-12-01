@@ -15,6 +15,7 @@ const { request, redact } = require('./http');
 const deluge = require('./deluge');
 const filebrowser = require('./filebrowser');
 const { pickFile } = require('./select');
+const sync = require('./sync');
 
 const SUFFIX = (process.env.SUBS_LANG_SUFFIX || 'tr').replace(/^\.+|\.+$/g, '');
 const POLL_MS = parseInt(process.env.SUBS_POLL_MS, 10) || 60000;
@@ -171,8 +172,20 @@ class Subs {
         this.note(videoName, `not yet (${got.why})`);
         return this.retryLater(m, got.why);
       }
-      const out = await filebrowser.upload(path.posix.join(dir, sidecarName(videoName)), Buffer.from(got.srt, 'utf8'));
-      m.result = out === 'exists' ? 'already there' : 'written';
+      // Line it up with the video (embedded subtitle or sound). Any problem: keep the unsynced file.
+      let text = got.srt;
+      let how = '';
+      if (sync.enabled()) {
+        const s = await sync.syncToVideo(got.srt, await filebrowser.rawSource(diskPath));
+        if (s.srt) {
+          text = s.srt;
+          how = ` (synced to ${s.ref}, ${s.shiftMs >= 0 ? '+' : ''}${(s.shiftMs / 1000).toFixed(1)} s)`;
+        } else {
+          how = ` (not synced: ${s.why})`;
+        }
+      }
+      const out = await filebrowser.upload(path.posix.join(dir, sidecarName(videoName)), Buffer.from(text, 'utf8'));
+      m.result = out === 'exists' ? 'already there' : `written${how}`;
       this.note(videoName, m.result);
       this.store.save();
     } catch (err) {
@@ -208,6 +221,11 @@ class Subs {
   async check() {
     if (!enabled()) return { enabled: false };
     const out = { enabled: true, suffix: `.${SUFFIX}.srt` };
+    if (!sync.enabled()) out.sync = 'off';
+    else {
+      const t = await sync.tools();
+      out.sync = t.ok ? 'on' : `unavailable (${t.missing.join(', ')} not installed)`;
+    }
     try {
       const res = await request(`${translatorBase()}/manifest.json`, { timeout: 90000 });
       const mf = res.ok ? await res.json() : null;
