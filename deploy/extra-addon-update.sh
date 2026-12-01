@@ -17,7 +17,7 @@
 #     extra addon with a known film. A failure of 1-4 puts the backup back. The extra addon not answering
 #     does not (the rest keeps working); it is reported.
 set -euo pipefail
-REF="${REF:-a54c27ab38f9d66636153bcc0da4a64672bae5da}"
+REF="${REF:-3e3fb75ad317df5ff379b7aff491f3867efb3f01}"
 RAW="https://raw.githubusercontent.com/mutlums/strem/$REF"
 DIR="$HOME/apps/nuvio"
 APP="$DIR/seedbox-app"
@@ -33,7 +33,7 @@ wipe() { [ -f "$URLFILE" ] && { shred -u "$URLFILE" 2>/dev/null || rm -f "$URLFI
 # file sha256 at $REF
 NEW="
 deluge.js 4b2990b49d17e993d2f751e73d6bdc6d4ce0c1d1275de543a9c2131e2c216087
-extra.js ce3579fc1b41c8b7605910de591626b23b82521c3197b27b4e41e2f9f205e4f0
+extra.js df3a020d8c11c5ddb70281b9b39f2ffda6805dc375542fa34c21e730e94c95bc
 filebrowser.js 89fcb886002fe72156cb0d087d3292b353d51b44e709dffeb247075d557e89fa
 http.js 32489583b40bf8506f5bb25f689b3ef89ef336bf9dff3a49ed9aaad83c5f2b6c
 prowlarr.js d08b022bea96f2faf82c6081597246acd5bd9cdbd2376923490cc8f2f990c5e3
@@ -50,6 +50,7 @@ KNOWN="
 deluge.js 4b2990b49d17e993d2f751e73d6bdc6d4ce0c1d1275de543a9c2131e2c216087
 extra.js 2917672bfe33f7b61ed3328d508d561905c3b43c4d0e49df55dcaba182039f9d
 extra.js ce3579fc1b41c8b7605910de591626b23b82521c3197b27b4e41e2f9f205e4f0
+extra.js df3a020d8c11c5ddb70281b9b39f2ffda6805dc375542fa34c21e730e94c95bc
 filebrowser.js 5bcae8e04003f8e751c4f8ac723930271a3fb8c0adcfc5eba7d8302d7f3ba5fc
 filebrowser.js 89fcb886002fe72156cb0d087d3292b353d51b44e709dffeb247075d557e89fa
 filebrowser.js 94bf5c928081987bbc19824b410dbf89ec6c501438a02e9b0158b89b5002930f
