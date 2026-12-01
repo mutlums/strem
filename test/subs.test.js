@@ -265,6 +265,10 @@ test('extra addon: ready Turkish files as they are, a translation only when ther
     if (p.startsWith('/subtitles/movie/tt0000007/')) return send([{ id: 'd', lang: 'fre', url: `${base}/f/fr7.srt` }, { id: 'e', lang: 'en', url: `${base}/f/en7.srt.gz` }]);
     // Two different Turkish subtitles (and the first one listed twice).
     if (p.startsWith('/subtitles/movie/tt0000010/')) return send([{ lang: 'tur', url: `${base}/f/a.srt` }, { lang: 'tur', url: `${base}/f/a.srt?again` }, { lang: 'tur', url: `${base}/f/b.srt` }, { lang: 'tur', url: `${base}/f/b.srt?third` }]);
+    // Only the addon's own AI translations (Subtito's made-up codes), listed after an English one.
+    if (p.startsWith('/subtitles/movie/tt0000014/')) return send([{ lang: 'eng', url: `${base}/f/en7.srt.gz` }, { lang: 'Turuqe', label: 'Gemini', url: `${base}/f/b.srt` }, { lang: 'Turpby', label: 'Luna', url: `${base}/f/a.srt` }]);
+    // An AI one listed before a usual Turkish one: the usual one is taken first.
+    if (p.startsWith('/subtitles/movie/tt0000015/')) return send([{ lang: 'Turpby', url: `${base}/f/b.srt` }, { lang: 'tur', url: `${base}/f/a.srt` }]);
     if (p.startsWith('/subtitles/movie/tt0000011/') || p.startsWith('/subtitles/movie/tt0000012/')) return send([{ lang: 'tur', url: `${base}/f/a.srt` }, { lang: 'eng', url: `${base}/f/en7.srt.gz` }]);
     if (p === '/f/tr6.vtt') { res.writeHead(200); return res.end(cp1254Vtt); }
     if (p === '/f/broken.srt') { res.writeHead(200); return res.end('<html>error</html>'); }
@@ -362,6 +366,23 @@ test('extra addon: ready Turkish files as they are, a translation only when ther
     await due(subs);
     assert.deepStrictEqual(written('Thirteen'), []);
 
+    // 6c. Only AI translations at the extra addon, next to our older .tr.srt (like Paradise Lost): the first of
+    //     them is added as it is, nothing is translated here.
+    add('nnn', 'Fourteen', ['Fourteen.tr.srt']);
+    listsBefore = lists.length;
+    const transBefore = translatedFrom.length;
+    subs.want('nnn', { type: 'movie', imdb: 'tt0000014' });
+    await due(subs);
+    assert.deepStrictEqual(written('Fourteen'), ['Fourteen.Subtito.tr.srt']);
+    assert.strictEqual(body('Fourteen', 'Fourteen.Subtito.tr.srt'), TR_B);
+    assert.strictEqual(translatedFrom.length, transBefore);
+    assert.strictEqual(lists.length, listsBefore);
+    add('ooo', 'Fifteen');
+    subs.want('ooo', { type: 'movie', imdb: 'tt0000015' });
+    await due(subs);
+    assert.deepStrictEqual(written('Fifteen'), ['Fifteen.Subtito.tr.srt', 'Fifteen.Subtito2.tr.srt']);
+    assert.strictEqual(body('Fifteen', 'Fifteen.Subtito.tr.srt'), TR_A, 'usual Turkish code first');
+
     // 7. "always": one ready Turkish subtitle plus a translation from the translator's own source.
     process.env.SUBS_SECOND_TRACK = 'always';
     add('lll', 'Twelve');
@@ -402,8 +423,9 @@ test('extra addon: ready Turkish files as they are, a translation only when ther
 
 test('extra addon helpers: language names, VTT to SRT, broken link setting', async () => {
   const extra = require('../src/extra');
-  for (const l of ['tr', 'tur', 'TUR', 'Turkish', 'tr-TR', 'Türkçe']) assert.ok(extra.isTurkish(l), l);
-  for (const l of ['eng', 'turkmen', 'tk', '']) assert.ok(!extra.isTurkish(l), l);
+  for (const l of ['tr', 'tur', 'TUR', 'Turkish', 'tr-TR', 'Türkçe', 'turkce', 'Turuqe', 'Turpby']) assert.ok(extra.isTurkish(l), l);
+  for (const l of ['eng', 'turkmen', 'Turkmen', 'turkme', 'tuk', 'tk', 'tu', 'turk', 'turkish2', 'spa', '']) assert.ok(!extra.isTurkish(l), l);
+  assert.ok(extra.isTurkishAi('Turuqe') && !extra.isTurkishAi('tur') && !extra.isTurkishAi('turkce'));
   assert.strictEqual(extra.toSrt('WEBVTT\n\n1\n00:00:01.000 --> 00:00:02.000\nHi\n'), '1\n00:00:01,000 --> 00:00:02,000\nHi\n');
   process.env.SUBS_EXTRA_ADDON_URL = 'not a link';
   try {

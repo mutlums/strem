@@ -16,6 +16,10 @@ const zlib = require('zlib');
 const { request } = require('./http');
 
 const TURKISH = /^(tr|tur|turkish|türkçe|turkce)([-_ ].*)?$/i;
+// Subtito lists its own AI translations under made-up codes: "Tur" and three letters, one code per model
+// ("Turuqe", "Turpby" seen). Turkmen ("Turkmen", "tuk", "tk") is not Turkish.
+const TURKISH_AI = /^tur[a-z]{3}$/i;
+const NOT_TURKISH = /^turkm/i;
 const ENGLISH = /^(en|eng|english)([-_ ].*)?$/i;
 const KEEP_MS = 2 * 86400e3; // translator jobs may come back for the source for this long
 const KEEP_MAX = 50;
@@ -49,7 +53,14 @@ function hostError(what, err) {
   return new Error(`${host()} ${what}${code ? ` (${code})` : ''}`);
 }
 
-const isTurkish = (lang) => TURKISH.test(String(lang || '').trim());
+const isTurkishAi = (lang) => {
+  const l = String(lang || '').trim();
+  return TURKISH_AI.test(l) && !NOT_TURKISH.test(l) && !TURKISH.test(l);
+};
+const isTurkish = (lang) => {
+  const l = String(lang || '').trim();
+  return (TURKISH.test(l) || isTurkishAi(l)) && !NOT_TURKISH.test(l);
+};
 const isEnglish = (lang) => ENGLISH.test(String(lang || '').trim());
 
 // The addon's subtitles for a film or episode: [{ url, lang }]. Asked like a player asks (with the file name),
@@ -140,7 +151,10 @@ async function turkish(subs) {
 async function turkishAll(subs, max = 2) {
   const out = [];
   const seen = new Set();
-  for (const s of subs.filter((x) => isTurkish(x.lang)).slice(0, max + 3)) {
+  // Subtitles listed under a usual Turkish code first, the addon's own AI translations after them.
+  const tr = subs.filter((x) => isTurkish(x.lang));
+  const ordered = [...tr.filter((x) => !isTurkishAi(x.lang)), ...tr.filter((x) => isTurkishAi(x.lang))];
+  for (const s of ordered.slice(0, max + 3)) {
     if (out.length >= max) break;
     const srt = await download(s.url);
     const key = srt.replace(/\s+/g, ' ').trim();
@@ -209,4 +223,4 @@ async function check() {
   return out;
 }
 
-module.exports = { enabled, host, list, turkish, turkishAll, source, keep, serve, check, toSrt, toText, isTurkish };
+module.exports = { enabled, host, list, turkish, turkishAll, source, keep, serve, check, toSrt, toText, isTurkish, isTurkishAi };
