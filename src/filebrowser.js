@@ -6,6 +6,9 @@ const { request } = require('./http');
 // The player then streams that file straight from the seedbox.
 
 let jwt = '';
+let jwtAt = 0;
+// Filebrowser's login lasts 2 hours by default. Log in again well before that.
+const JWT_MAX_AGE_MS = 60 * 60e3;
 
 function base() {
   return (process.env.FILEBROWSER_URL || '').replace(/\/$/, '');
@@ -19,12 +22,14 @@ async function login() {
   });
   if (!res.ok) throw new Error(`Filebrowser login ${res.status}`);
   jwt = (await res.text()).trim();
+  jwtAt = Date.now();
 }
 
 async function authed(path, opts = {}) {
-  if (!jwt) await login();
+  if (!jwt || Date.now() - jwtAt > JWT_MAX_AGE_MS) await login();
   let res = await request(`${base()}${path}`, { ...opts, headers: { ...(opts.headers || {}), 'X-Auth': jwt } });
-  if (res.status === 401) {
+  // Filebrowser answers an expired or rejected login with 401 or 403: log in once more and retry.
+  if (res.status === 401 || res.status === 403) {
     await login();
     res = await request(`${base()}${path}`, { ...opts, headers: { ...(opts.headers || {}), 'X-Auth': jwt } });
   }
@@ -105,6 +110,7 @@ async function info() {
 
 function _reset() {
   jwt = '';
+  jwtAt = 0;
   roots = { list: null, until: 0 };
   shareCache.clear();
 }
