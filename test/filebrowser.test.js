@@ -8,6 +8,7 @@ const http = require('node:http');
 test('an expired Filebrowser login (403) is renewed and the share still works', async () => {
   let logins = 0;
   let valid = '';
+  let plainShare = false;
   const srv = http.createServer((req, res) => {
     if (req.url === '/api/login') {
       logins++;
@@ -21,6 +22,7 @@ test('an expired Filebrowser login (403) is renewed and the share still works', 
       return res.end(JSON.stringify({ items: [{ name: 'torrents', isDir: true }] }));
     }
     if (req.url.startsWith('/api/share/')) {
+      if (plainShare) { res.writeHead(200, { 'Content-Type': 'text/plain' }); return res.end('/filebrowser/share/Pq9_x-Z'); }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({ hash: 'H' }));
     }
@@ -40,6 +42,9 @@ test('an expired Filebrowser login (403) is renewed and the share still works', 
     const b = await fb.shareLink('/home/u/torrents/completed/B/b.mkv');
     assert.match(b, /\/api\/public\/dl\/H\/b\.mkv\?inline=true$/);
     assert.strictEqual(logins, 2);
+    plainShare = true; // newer Filebrowser answers the share as plain text
+    const c = await fb.shareLink('/home/u/torrents/completed/C/c.mkv');
+    assert.match(c, /\/api\/public\/dl\/Pq9_x-Z\/c\.mkv\?inline=true$/);
   } finally {
     srv.close();
   }

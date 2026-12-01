@@ -26,6 +26,8 @@ elif [ "$cur" = "$OLD" ]; then
   echo "Replaced with the repo's fixed version."
 elif grep -q "res.status === 403" "$F"; then
   echo "This copy already retries on 403; only rebuilding."
+  echo "----- for reference, seedbox copy vs repo version -----"
+  diff -u "$F" "$tmp" || true
 else
   n="$(grep -c "if (res.status === 401) {" "$F" || true)"
   if [ "$n" != "1" ]; then
@@ -45,8 +47,10 @@ rm -f "$tmp"
 node_check="$(command -v node || true)"; [ -n "$node_check" ] && node --check "$F"
 
 cd "$DIR"
-svc="$(docker compose ps -a --format '{{.Service}} {{.Name}}' | awk '$2=="nuvio-seedbox"{print $1}')"
-[ -n "$svc" ] || { echo "nuvio-seedbox service not found in compose.yaml"; exit 1; }
+# (Compose v2.18 on Bytesized has no template --format for ps, so look the service up by name.)
+docker compose config --services | grep -qx nuvio-seedbox \
+  || { echo "nuvio-seedbox service not found in compose.yaml"; exit 1; }
+svc=nuvio-seedbox
 docker compose up -d --build "$svc"
 sleep 3
 docker ps --filter name=nuvio-seedbox --format '{{.Names}}: {{.Status}}'

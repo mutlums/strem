@@ -87,9 +87,18 @@ async function shareLink(diskPath) {
     body: JSON.stringify({ expires: String(hours), unit: 'hours', password: '' }),
   });
   if (!res.ok) throw new Error(`Filebrowser share ${res.status}`);
-  const share = await res.json();
+  // Older Filebrowser answers JSON ({hash}); newer ones answer plain text like "/filebrowser/share/<hash>".
+  const body = (await res.text()).trim();
+  let hash = '';
+  try {
+    hash = JSON.parse(body).hash || '';
+  } catch (_) {
+    const m = body.match(/\/share\/([A-Za-z0-9_-]+)/);
+    if (m) hash = m[1];
+  }
+  if (!hash) throw new Error('Filebrowser share: no hash in answer');
   const name = path.split('/').pop();
-  const url = `${base()}/api/public/dl/${share.hash}/${encodeURIComponent(name)}?inline=true`;
+  const url = `${base()}/api/public/dl/${hash}/${encodeURIComponent(name)}?inline=true`;
   shareCache.set(path, { url, until: Date.now() + (hours - 1) * 3600e3 });
   return url;
 }
