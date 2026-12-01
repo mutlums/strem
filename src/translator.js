@@ -342,10 +342,11 @@ async function translateTexts(texts, opts) {
   if (primary && primary.model) {
     steps.push({ provider: primary.provider || 'openrouter', model: primary.model, apiKey: primary.apiKey || apiKey, rpm: primary.rpm, soft: true });
   }
-  steps.push({ provider: 'gemini', model: opts.model, apiKey });
+  if (opts.model) steps.push({ provider: 'gemini', model: opts.model, apiKey }); // empty: no Gemini step
   for (const f of fallbackList || (fallbackModel ? [{ model: fallbackModel }] : [])) {
     if (f && f.model) steps.push({ provider: f.provider || 'gemini', model: f.model, apiKey: f.apiKey || apiKey, rpm: f.rpm });
   }
+  if (!steps.length) throw new FatalTranslationError('No translation model set');
   let step = 0;
   const call = (args) => {
     const s = steps[step];

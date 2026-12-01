@@ -20,7 +20,7 @@ const SUBTITLE_SOURCE = (process.env.SUBTITLE_SOURCE || 'https://opensubtitles-v
 const ALLOWED_SUB_HOSTS = (process.env.ALLOWED_SUB_HOSTS || 'strem.io,wyzie.io').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
 const WAIT_MS = parseInt(process.env.TRANSLATE_WAIT_MS, 10) || 100000;
 const PREWARM = process.env.PREWARM !== 'false';
-const SERVER_KEY = process.env.GEMINI_API_KEY || '';
+const GEMINI_SERVER_KEY = (process.env.GEMINI_API_KEY || '').trim();
 const ADDON_PASSWORD = process.env.ADDON_PASSWORD || '';
 // With GEMINI_API_KEY set and no ADDON_PASSWORD, the short link (no settings in the URL) uses default settings.
 const SHORT_LINK_CFG = encodeConfig({});
@@ -36,6 +36,11 @@ const OPENROUTER_KEY = (process.env.OPENROUTER_API_KEY || '').trim();
 const OPENROUTER_PRIMARY = ((process.env.OPENROUTER_PRIMARY_MODEL ?? 'openai/gpt-6-luna') + '').trim().replace(/^off$/i, '');
 const OPENROUTER_PRIMARY_RPM = parseInt(process.env.OPENROUTER_PRIMARY_RPM, 10) || 60;
 const OPENROUTER_MODEL = (process.env.OPENROUTER_MODEL || 'nvidia/nemotron-3.5-super-vl:free,google/gemma-4-31b-it:free,openrouter/free').trim();
+// No Gemini key but an OpenRouter key with a first-choice model: the server still has its own key and
+// translates with OpenRouter only (first choice, then the free models). Marker, never sent anywhere.
+const OPENROUTER_ONLY = !GEMINI_SERVER_KEY && Boolean(OPENROUTER_KEY && OPENROUTER_PRIMARY);
+const NO_GEMINI = '\u0000openrouter-only';
+const SERVER_KEY = GEMINI_SERVER_KEY || (OPENROUTER_ONLY ? NO_GEMINI : '');
 const NOTES_WAIT_MS = parseInt(process.env.GEMINI_NOTES_WAIT_MS, 10) || 25000;
 const CONCURRENCY = parseInt(process.env.GEMINI_CONCURRENCY, 10) || 3;
 const CINEMETA = (process.env.CINEMETA_URL || 'https://v3-cinemeta.strem.io').replace(/\/$/, '');
@@ -170,7 +175,8 @@ function startJob(srcUrl, cfg, apiKey, style = 'std') {
     // Episode notes (characters, sen/siz, terms) keep the parallel batches consistent. A fast model
     // reads the whole episode first; if it is slow or fails, we translate without notes.
     let notes = null;
-    if (NOTES_MODEL) {
+    const noGemini = apiKey === NO_GEMINI;
+    if (NOTES_MODEL && !noGemini) {
       const tn = Date.now();
       notes = await Promise.race([
         buildNotes(texts, { apiKey, model: NOTES_MODEL, targetName, extra }),
@@ -184,12 +190,12 @@ function startJob(srcUrl, cfg, apiKey, style = 'std') {
         notes,
         primary: usePrimary(apiKey) ? { provider: 'openrouter', model: OPENROUTER_PRIMARY, apiKey: OPENROUTER_KEY, rpm: OPENROUTER_PRIMARY_RPM } : null,
         fallbacks: [
-          ...(FALLBACK_MODEL && FALLBACK_MODEL !== cfg.model ? [{ model: FALLBACK_MODEL }] : []),
+          ...(FALLBACK_MODEL && FALLBACK_MODEL !== cfg.model && !noGemini ? [{ model: FALLBACK_MODEL }] : []),
           ...(OPENROUTER_KEY && OPENROUTER_MODEL && apiKey === SERVER_KEY ? [{ provider: 'openrouter', model: OPENROUTER_MODEL, apiKey: OPENROUTER_KEY }] : []),
         ],
         onFallback: (m, provider, err) => (skipped.push(`${err && err.status ? err.status : 'error'}: ${String((err && err.message) || '').slice(0, 80)}`), console.log(`${err && !err.daily ? `first choice failed (${err.status || 'error'}: ${String(err.message).slice(0, 80)})` : 'daily quota used up'}, continuing with ${provider === 'openrouter' ? 'OpenRouter ' : ''}${m}`)),
         apiKey,
-        model: cfg.model,
+        model: noGemini ? '' : cfg.model, // no Gemini step without a Gemini key
         targetName,
         concurrency: CONCURRENCY,
         batchSize: parseInt(process.env.GEMINI_BATCH_SIZE, 10) || 250,
@@ -329,9 +335,11 @@ async function handleTestKey(req, res) {
   const apiKey = resolveApiKey(cfg);
   if (!apiKey) return send(res, 200, { ok: false, error: 'API anahtarı girilmedi (ya da sunucu şifresi yanlış).' });
   try {
+    const noGemini = apiKey === NO_GEMINI;
     const [out] = await translateTexts(["Hey, where have you been? We've been waiting for hours!"], {
       apiKey,
-      model: cfg.model,
+      model: noGemini ? '' : cfg.model,
+      primary: noGemini ? { provider: 'openrouter', model: OPENROUTER_PRIMARY, apiKey: OPENROUTER_KEY, rpm: OPENROUTER_PRIMARY_RPM } : null,
       targetName: languageName(cfg.lang),
       retries: 1,
     });
@@ -458,6 +466,7 @@ if (require.main === module) {
     console.log(`Gemini subtitle translator listening on http://localhost:${PORT}`);
     console.log(`Configure page: http://localhost:${PORT}/configure`);
     console.log(`OpenRouter first choice: ${OPENROUTER_KEY && OPENROUTER_PRIMARY ? OPENROUTER_PRIMARY : 'off'}`);
+    console.log(`Gemini server key: ${GEMINI_SERVER_KEY ? 'on' : OPENROUTER_ONLY ? 'none, OpenRouter only (short link on)' : 'none'}`);
     console.log(`Second subtitle source (Wyzie): ${WYZIE_KEY ? 'on' : 'off (no WYZIE_API_KEY)'}`);
     console.log(`OpenRouter fallback: ${OPENROUTER_KEY && OPENROUTER_MODEL ? `on (${OPENROUTER_MODEL})` : 'off (no OPENROUTER_API_KEY)'}`);
   });

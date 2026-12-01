@@ -95,6 +95,7 @@ Gemini'nin günlük ücretsiz kotası (Flash, sonra Flash-Lite) dolunca çeviri 
 `OPENROUTER_API_KEY` varsa kısa `/tr` linki önce `openai/gpt-6-luna` ile çevirir (girişte milyon token başına 0,10 $, çıkışta 0,50 $; bir bölüm yaklaşık 1 sent). Bunun için OpenRouter hesabında bakiye olmalı. Bakiye biterse veya Luna hata verirse çeviri sırasıyla Gemini Flash, Flash-Lite ve ücretsiz OpenRouter modelleriyle devam eder.
 
 - Başka bir model için `OPENROUTER_PRIMARY_MODEL` gir, kapatmak için `off` yaz.
+- `GEMINI_API_KEY` boş bırakılabilir: sadece `OPENROUTER_API_KEY` varsa kısa `/tr` linki yine açılır ve çeviri yalnızca OpenRouter ile yapılır (önce Luna, sonra ücretsiz OpenRouter modelleri, Gemini hiç denenmez). Yer tutucu bir Gemini anahtarı yazmaya gerek yok.
 - Dakikadaki istek sınırı `OPENROUTER_PRIMARY_RPM` (varsayılan 60).
 
 ## İkinci altyazı kaynağı (Wyzie)
