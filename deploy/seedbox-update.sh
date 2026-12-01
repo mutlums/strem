@@ -225,5 +225,8 @@ if [ -n "$HOSTS" ]; then
   for h in $HOSTS; do echo "    open https://$h/configure, type the password into 'Sunucu şifresi', install the link it gives in Nuvio, remove the old one."; done
   echo "    The password is on the seedbox only; see it yourself with: grep '^EXTERNAL_PASSWORD=' ~/apps/nuvio/altyazi.env"
   echo "    (don't paste it into any chat). If Nuvio uses the Render link, nothing to do."
-  [ -n "$APPS" ] && echo "  Heads-up: apps other than the seedbox addon called the translator this week: $(echo "$APPS" | tr '\n' ';' | cut -c1-200)"
+  if [ -n "$APPS" ]; then
+    echo "  Heads-up: apps other than the seedbox addon called the translator this week: $(echo "$APPS" | tr '\n' ';' | cut -c1-200)"
+  fi
 fi
+exit 0
