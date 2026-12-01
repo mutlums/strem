@@ -108,6 +108,17 @@ fs.writeFileSync(output, fs.readFileSync(input, 'utf8').replace(/(\\d\\d):(\\d\\
   assert.match(rec.text, /How are you/);
   assert.doesNotMatch(rec.text, /FORCED/);
 
+  // 1b. One reference for two subtitles (two Turkish files of the same video).
+  const { prepare, align } = require('../src/sync');
+  const prep = await prepare(src('withsubs.mkv'));
+  assert.strictEqual(prep.ok, true);
+  const r1 = await align(prep, tr);
+  const r2 = await align(prep, tr.replace('Merhaba', 'Selam'));
+  prep.close();
+  assert.match(r1.srt, /00:00:02,000 --> 00:00:03,000\nMerhaba/);
+  assert.match(r2.srt, /00:00:02,000 --> 00:00:03,000\nSelam/);
+  assert.ok(!fs.existsSync(prep.dir), 'temporary files removed');
+
   // 2. No text subtitle: the sound is the reference.
   r = await syncToVideo(tr, src('soundonly.mkv'));
   assert.strictEqual(r.ref, 'sound', JSON.stringify(r));

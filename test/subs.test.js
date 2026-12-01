@@ -247,8 +247,10 @@ const cp1254Vtt = Buffer.concat([
 ]);
 const ENG = '1\n00:00:05,000 --> 00:00:06,000\nGood morning\n';
 
-test('extra addon: its Turkish subtitle is used as it is; otherwise its own English one is translated before the translator\'s source; the key never shows', async (t) => {
+test('extra addon: ready Turkish files as they are, a translation only when there is none; the key never shows', async (t) => {
   const zlib = require('node:zlib');
+  const TR_A = '1\n00:00:01,000 --> 00:00:02,000\nBirinci çevirmen\n';
+  const TR_B = '1\n00:00:01,200 --> 00:00:02,200\nİkinci çevirmen\n';
   const exSrv = await listen((req, res) => {
     const u = new URL(req.url, 'http://x');
     if (!u.pathname.startsWith(`/api/p/${KEY}/`)) { res.writeHead(403); return res.end(); }
@@ -261,83 +263,124 @@ test('extra addon: its Turkish subtitle is used as it is; otherwise its own Engl
     if (p === '/subtitles/movie/tt0000006.json') return send([{ id: 'a', lang: 'eng', url: `${base}/f/en6.srt` }, { id: 'b', lang: 'tur', url: `${base}/f/broken.srt` }, { id: 'c', lang: 'Turkish', url: `${base}/f/tr6.vtt` }]);
     if (p.startsWith('/subtitles/movie/tt0000009')) return send([]);
     if (p.startsWith('/subtitles/movie/tt0000007/')) return send([{ id: 'd', lang: 'fre', url: `${base}/f/fr7.srt` }, { id: 'e', lang: 'en', url: `${base}/f/en7.srt.gz` }]);
+    // Two different Turkish subtitles (and the first one listed twice).
+    if (p.startsWith('/subtitles/movie/tt0000010/')) return send([{ lang: 'tur', url: `${base}/f/a.srt` }, { lang: 'tur', url: `${base}/f/a.srt?again` }, { lang: 'tur', url: `${base}/f/b.srt` }, { lang: 'tur', url: `${base}/f/b.srt?third` }]);
+    if (p.startsWith('/subtitles/movie/tt0000011/') || p.startsWith('/subtitles/movie/tt0000012/')) return send([{ lang: 'tur', url: `${base}/f/a.srt` }, { lang: 'eng', url: `${base}/f/en7.srt.gz` }]);
     if (p === '/f/tr6.vtt') { res.writeHead(200); return res.end(cp1254Vtt); }
     if (p === '/f/broken.srt') { res.writeHead(200); return res.end('<html>error</html>'); }
     if (p === '/f/en7.srt.gz') { res.writeHead(200); return res.end(zlib.gzipSync(ENG)); }
     if (p === '/f/fr7.srt') { res.writeHead(200); return res.end('1\n00:00:05,000 --> 00:00:06,000\nBonjour\n'); }
+    if (p === '/f/a.srt') { res.writeHead(200); return res.end(TR_A); }
+    if (p === '/f/b.srt') { res.writeHead(200); return res.end(TR_B); }
     res.writeHead(404);
     res.end();
   });
   const extra = require('../src/extra');
   // Stands in for the seedbox addon's /subsrc route, which the translator reads the source from.
   const selfSrv = await listen((req, res) => extra.serve(req, res, req.url.split('/').pop()));
-  t.after(() => { exSrv.close(); selfSrv.close(); delete process.env.SUBS_EXTRA_ADDON_URL; delete process.env.SUBS_SOURCE_BASE; });
+  t.after(() => { exSrv.close(); selfSrv.close(); delete process.env.SUBS_EXTRA_ADDON_URL; delete process.env.SUBS_SOURCE_BASE; delete process.env.SUBS_SECOND_TRACK; });
   process.env.SUBS_EXTRA_ADDON_URL = `http://127.0.0.1:${exSrv.address().port}/api/p/${KEY}/manifest.json`;
   process.env.SUBS_SOURCE_BASE = `http://127.0.0.1:${selfSrv.address().port}`;
   const logs = [];
   const origLog = console.log;
   console.log = (...a) => { logs.push(a.join(' ')); origLog(...a); };
   const errors = [];
+  const add = (hash, name, files = []) => {
+    dirs[`/downloads/${name}/`] = [`${name}.mkv`, ...files];
+    torrents[hash] = { name, progress: 100, is_finished: true, save_path: '/home/u/downloads', files: [{ path: `${name}/${name}.mkv`, size: 1e9 }] };
+  };
+  const written = (name) => uploads.filter((u) => u.path.startsWith(`/downloads/${name}/`)).map((u) => u.path.split('/').pop());
+  const body = (name, file) => uploads.find((u) => u.path === `/downloads/${name}/${file}`).body;
   try {
-    dirs['/downloads/Six/'] = ['Six.mkv'];
-    dirs['/downloads/Seven/'] = ['Seven.mkv'];
-    torrents.fff = { name: 'Six', progress: 100, is_finished: true, save_path: '/home/u/downloads', files: [{ path: 'Six/Six.mkv', size: 1e9 }] };
-    torrents.ggg = { name: 'Seven', progress: 100, is_finished: true, save_path: '/home/u/downloads', files: [{ path: 'Seven/Seven.mkv', size: 1e9 }] };
     const subs = new Subs(store, (where, err) => errors.push(`${where}: ${err.message}`));
-    const calls = translateCalls;
     const host = `127.0.0.1:${exSrv.address().port}`;
+    let listsBefore = lists.length;
 
-    // 1. Turkish subtitle at the extra addon (VTT, old Turkish code page): written as SRT, no translation.
+    // 1. One ready Turkish subtitle (VTT, old Turkish code page): written as SRT, nothing translated.
+    add('fff', 'Six');
     subs.want('fff', { type: 'movie', imdb: 'tt0000006' });
     await due(subs);
-    assert.strictEqual(uploads.at(-1).path, '/downloads/Six/Six.tr.srt');
-    assert.strictEqual(uploads.at(-1).body, '1\n00:00:01,000 --> 00:00:02,500\nGünaydın\n\n2\n01:00:03,000 --> 01:00:04,000\nNasılsın?\n');
-    assert.strictEqual(store.data.subs.fff.metas.tt0000006.result, `written from ${host} (Turkish)`);
-    assert.strictEqual(translateCalls, calls, 'translator not asked');
+    assert.deepStrictEqual(written('Six'), ['Six.Subtito.tr.srt']);
+    assert.strictEqual(body('Six', 'Six.Subtito.tr.srt'), '1\n00:00:01,000 --> 00:00:02,500\nGünaydın\n\n2\n01:00:03,000 --> 01:00:04,000\nNasılsın?\n');
+    assert.strictEqual(store.data.subs.fff.metas.tt0000006.result, `Subtito: written from ${host} (Turkish)`);
+    assert.strictEqual(lists.length, listsBefore, 'translator not asked');
     assert.strictEqual(translatedFrom.length, 0);
     assert.ok(extraLists.some((p) => decodeURIComponent(p).startsWith('/subtitles/movie/tt0000006/filename=Six.mkv')), 'asked with the file name first');
 
-    // 2. No Turkish there: its English subtitle (gzipped) is translated, even though the translator has a source
-    //    of its own; the translator fetches it from the seedbox addon, never from the extra addon.
-    const listsBefore = lists.length;
+    // 2. Two different ready Turkish subtitles: two files, nothing translated.
+    add('jjj', 'Ten');
+    subs.want('jjj', { type: 'movie', imdb: 'tt0000010' });
+    await due(subs);
+    assert.deepStrictEqual(written('Ten'), ['Ten.Subtito.tr.srt', 'Ten.Subtito2.tr.srt']);
+    assert.strictEqual(body('Ten', 'Ten.Subtito2.tr.srt'), TR_B);
+    assert.strictEqual(lists.length, listsBefore);
+    assert.strictEqual(translatedFrom.length, 0);
+
+    // 3. No Turkish there: one translation, of its English subtitle (gzipped), which the translator fetches
+    //    from the seedbox addon, never from the extra addon; the translator's own source is not asked.
+    add('ggg', 'Seven');
     subs.want('ggg', { type: 'movie', imdb: 'tt0000007' });
     await due(subs);
-    assert.strictEqual(uploads.at(-1).path, '/downloads/Seven/Seven.tr.srt');
-    assert.strictEqual(uploads.at(-1).body, ENG.replace('Good morning', 'Günaydın'));
-    assert.strictEqual(store.data.subs.ggg.metas.tt0000007.result, `written (translated from ${host})`);
+    assert.deepStrictEqual(written('Seven'), ['Seven.Luna.tr.srt']);
+    assert.strictEqual(body('Seven', 'Seven.Luna.tr.srt'), ENG.replace('Good morning', 'Günaydın'));
+    assert.strictEqual(store.data.subs.ggg.metas.tt0000007.result, `Luna: written (translated from ${host})`);
     assert.strictEqual(translatedFrom.length, 1);
-    assert.strictEqual(lists.length, listsBefore, "translator's own list not asked");
     assert.match(translatedFrom[0], new RegExp(`^http://127\\.0\\.0\\.1:${selfSrv.address().port}/subsrc/[0-9a-f]{40}\\.srt$`));
+    assert.strictEqual(lists.length, listsBefore, "translator's own list not asked");
 
-    // 3. The kept source is not served to requests that came through the public web proxy.
-    const viaProxy = await fetch(translatedFrom[0], { headers: { 'X-Forwarded-For': '1.2.3.4' } });
-    assert.strictEqual(viaProxy.status, 404);
+    // 4. The kept source is not served to requests that came through the public web proxy.
+    assert.strictEqual((await fetch(translatedFrom[0], { headers: { 'X-Forwarded-For': '1.2.3.4' } })).status, 404);
     assert.strictEqual((await fetch(translatedFrom[0])).status, 200);
     assert.strictEqual((await fetch(translatedFrom[0].replace(/[0-9a-f]{40}/, '0'.repeat(40)))).status, 404);
 
-    // 3b. The extra addon has nothing for the title: the translator's own source is used.
-    dirs['/downloads/Nine/'] = ['Nine.mkv'];
-    torrents.iii = { name: 'Nine', progress: 100, is_finished: true, save_path: '/home/u/downloads', files: [{ path: 'Nine/Nine.mkv', size: 1e9 }] };
+    // 5. Nothing at the extra addon: the translator's own source.
+    add('iii', 'Nine');
     subs.want('iii', { type: 'movie', imdb: 'tt0000009' });
     await due(subs);
-    assert.strictEqual(uploads.at(-1).path, '/downloads/Nine/Nine.tr.srt');
-    assert.strictEqual(uploads.at(-1).body, SRT);
-    assert.strictEqual(store.data.subs.iii.metas.tt0000009.result, 'written');
+    assert.deepStrictEqual(written('Nine'), ['Nine.Luna.tr.srt']);
+    assert.strictEqual(body('Nine', 'Nine.Luna.tr.srt'), SRT);
+    assert.strictEqual(store.data.subs.iii.metas.tt0000009.result, 'Luna: written');
     assert.strictEqual(lists.at(-1).id, 'tt0000009');
 
-    // 4. The check page shows the host and that it answers.
+    // 6. A film done before (its own .tr.srt, result from the old version): a new click looks again and adds the
+    //    ready Turkish one next to it; the old file stays and counts as the second.
+    add('kkk', 'Eleven', ['Eleven.tr.srt']);
+    store.data.subs.kkk = { since: Date.now(), metas: { tt0000011: { type: 'movie', imdb: 'tt0000011', tries: 0, next: 0, result: 'already there' } } };
+    subs.want('kkk', { type: 'movie', imdb: 'tt0000011' });
+    await due(subs);
+    assert.deepStrictEqual(written('Eleven'), ['Eleven.Subtito.tr.srt']);
+    assert.strictEqual(store.data.subs.kkk.metas.tt0000011.v, 2);
+    listsBefore = lists.length;
+    subs.want('kkk', { type: 'movie', imdb: 'tt0000011' }); // done with this version: not again
+    await due(subs);
+    assert.deepStrictEqual(written('Eleven'), ['Eleven.Subtito.tr.srt']);
+
+    // 7. "always": one ready Turkish subtitle plus a translation from the translator's own source.
+    process.env.SUBS_SECOND_TRACK = 'always';
+    add('lll', 'Twelve');
+    subs.want('lll', { type: 'movie', imdb: 'tt0000012' });
+    await due(subs);
+    assert.deepStrictEqual(written('Twelve'), ['Twelve.Subtito.tr.srt', 'Twelve.Luna.tr.srt']);
+    assert.strictEqual(body('Twelve', 'Twelve.Luna.tr.srt'), SRT);
+    assert.strictEqual(store.data.subs.lll.metas.tt0000012.result, `Subtito: written from ${host} (Turkish); Luna: written`);
+    delete process.env.SUBS_SECOND_TRACK;
+
+    // 8. The check page shows the host, that it answers and the second-file setting.
     const c = await subs.check();
     assert.deepStrictEqual(c.extraAddon, { host, ok: true, name: 'Fake Subs' });
+    assert.strictEqual(c.secondTrack, 'free');
 
-    // 5. Extra addon down: the translator path still works, the error names only the host.
+    // 9. Extra addon down: two more tries for its (free) ready Turkish, then the translator's source.
     exSrv.close();
     exSrv.closeAllConnections();
-    dirs['/downloads/Film2/'] = ['Film2.mkv'];
-    torrents.hhh = { name: 'Film2', progress: 100, is_finished: true, save_path: '/home/u/downloads', files: [{ path: 'Film2/Film2.mkv', size: 1e9 }] };
+    add('hhh', 'Film2');
     subs.want('hhh', { type: 'movie', imdb: 'tt0000008' });
     await due(subs);
-    assert.strictEqual(uploads.at(-1).path, '/downloads/Film2/Film2.tr.srt');
-    assert.strictEqual(store.data.subs.hhh.metas.tt0000008.result, 'written');
+    await due(subs);
+    assert.deepStrictEqual(written('Film2'), []);
+    await due(subs);
+    assert.deepStrictEqual(written('Film2'), ['Film2.Luna.tr.srt']);
+    assert.strictEqual(store.data.subs.hhh.metas.tt0000008.result, 'Luna: written');
     assert.match(errors.join('\n'), new RegExp(`subtitle: ${host.replace(/\./g, '\\.')} did not answer`));
     const c2 = await subs.check();
     assert.strictEqual(c2.extraAddon.ok, false);

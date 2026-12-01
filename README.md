@@ -24,12 +24,19 @@ oynatıcı dosyayı doğrudan seedbox'tan çeker.
   Hizalama başarısız olursa ya da sonuç tutarsızsa (10 dakikadan büyük kayma, eksilen satır) hizalanmamış dosya yazılır.
   Kapatmak için `SUBS_SYNC=off`. Gereken ffmpeg ve alass, depodaki `Dockerfile` ile imaja girer.
 - Ek altyazı eklentisi (isteğe bağlı): `SUBS_EXTRA_ADDON_URL` herhangi bir Stremio altyazı eklentisinin linki
-  (ör. kişisel Subtito linki). Orada Türkçe altyazı varsa çevirmeden, olduğu gibi (senkronlanarak) yazılır.
-  Yoksa o eklentinin kendi altyazısı (önce İngilizce) çevrilir; çevirmenin kendi kaynağına (OpenSubtitles, Wyzie)
-  yalnız o eklentide kullanılabilir altyazı yoksa gidilir. Eklenti dosyayı kendisi
-  indirir ve çevirmene iç ağdan, tahmin edilemez bir adresle (`/subsrc/<id>.srt`) verir; kişisel link çevirmene,
-  loglara ve durum sayfasına gitmez (yalnız alan adı görünür). Çevirmenin `ALLOWED_SUB_HOSTS` listesinde
-  `nuvio-seedbox` olmalı. Kurulum: `deploy/extra-addon-update.sh`.
+  (ör. kişisel Subtito linki). O zaman bir videoya iki Türkçe dosya yazılabilir; Jellyfin 10.9+ dosya adındaki
+  başlığı gösterir, menüde ayırt edilirler:
+  - `<video>.Subtito.tr.srt`, `<video>.Subtito2.tr.srt`: o eklentideki hazır Türkçe altyazılar, olduğu gibi (senkronlanarak).
+  - `<video>.Luna.tr.srt`: çeviri. Kaynağı önce o eklentinin kendi altyazısı (önce İngilizce), yoksa çevirmenin
+    kendi kaynağı (OpenSubtitles, Wyzie).
+  - `SUBS_SECOND_TRACK`: `free` (varsayılan) = ikinci dosya yalnız ikinci bir hazır Türkçeden; çeviri yalnız hiç
+    hazır Türkçe yoksa, video başına en çok bir çeviri. `always` = ikinci hazır Türkçe yoksa ikinci dosya
+    çevirmenin kaynağından çevrilir. `off` = video başına tek dosya.
+  - Var olan Türkçe dosyalara dokunulmaz, ikiye sayılır. Eski sürümle işlenmiş bir film Nuvio'da ⚡ satırına bir
+    kez dokununca yeniden bakılır (eksik dosya eklenir).
+  - Eklenti altyazıyı kendisi indirir ve çevirmene iç ağdan, tahmin edilemez bir adresle (`/subsrc/<id>.srt`) verir;
+    kişisel link çevirmene, loglara ve durum sayfasına gitmez (yalnız alan adı görünür). Çevirmenin
+    `ALLOWED_SUB_HOSTS` listesinde `nuvio-seedbox` olmalı. Kurulum: `deploy/extra-addon-update.sh`.
 - Daha önce inmiş bir film için: Nuvio'da hazır (⚡) satırına bir kez dokunmak yeter.
 - Durum: `/<ADDON_TOKEN>/status` → `subtitles`; kurulum kontrolü: `/<ADDON_TOKEN>/check` → `subtitles`.
 

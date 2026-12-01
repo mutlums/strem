@@ -136,6 +136,22 @@ async function turkish(subs) {
   return '';
 }
 
+// Up to max different Turkish subtitles of the list that download fine (two entries with the same text count once).
+async function turkishAll(subs, max = 2) {
+  const out = [];
+  const seen = new Set();
+  for (const s of subs.filter((x) => isTurkish(x.lang)).slice(0, max + 3)) {
+    if (out.length >= max) break;
+    const srt = await download(s.url);
+    const key = srt.replace(/\s+/g, ' ').trim();
+    if (srt && !seen.has(key)) {
+      seen.add(key);
+      out.push(srt);
+    }
+  }
+  return out;
+}
+
 // A subtitle to translate: English first, then any other non-Turkish one ('' if none).
 async function source(subs) {
   const rest = subs.filter((x) => !isTurkish(x.lang));
@@ -193,4 +209,4 @@ async function check() {
   return out;
 }
 
-module.exports = { enabled, host, list, turkish, source, keep, serve, check, toSrt, toText, isTurkish };
+module.exports = { enabled, host, list, turkish, turkishAll, source, keep, serve, check, toSrt, toText, isTurkish };

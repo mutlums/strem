@@ -9,8 +9,15 @@
 // TRANSLATOR_URL: the translator addon's link, as installed in Nuvio (".../manifest.json" may stay on),
 // best with the internal Docker address, e.g. http://nuvio-altyazi:7000/<settings>  or  http://nuvio-altyazi:7000/tr
 // Empty = this feature is off.
-// SUBS_EXTRA_ADDON_URL (optional): one more subtitle addon, see extra.js. Its Turkish subtitle is used
-// without translation; else its own subtitle is translated; the translator's own source only if it has none.
+// SUBS_EXTRA_ADDON_URL (optional): one more subtitle addon, see extra.js. Then a video can get two Turkish
+// files with names that Jellyfin (10.9+) shows as their title:
+//   "<video>.Subtito.tr.srt", "<video>.Subtito2.tr.srt": ready Turkish subtitles from that addon, as they are;
+//   "<video>.Luna.tr.srt": a translation (the extra addon's own subtitle, English first, else the translator's source).
+// SUBS_SECOND_TRACK: free (default) = a second file only from a second ready Turkish subtitle, at most one
+//   translation per video, and only when there is no ready Turkish one; always = if there is no second ready
+//   Turkish subtitle, translate one (from the translator's own source); off = one Turkish file per video.
+// SUBS_EXTRA_TITLE (default Subtito), SUBS_TRANSLATED_TITLE (default Luna): the title part of the file names.
+// Existing Turkish files are never replaced, and count toward the two.
 
 const path = require('path');
 const { request, redact } = require('./http');
@@ -41,20 +48,33 @@ function enabled() {
 const metaKey = (m) => (m.type === 'series' ? `${m.imdb}:${m.season}:${m.episode}` : m.imdb);
 const stremioId = (m) => metaKey(m);
 
-// "Film.2024.1080p.mkv" -> "Film.2024.1080p.tr.srt"
-function sidecarName(videoName) {
-  return `${videoName.replace(/\.[^./]+$/, '')}.${SUFFIX}.srt`;
+// "Film.2024.1080p.mkv" -> "Film.2024.1080p.tr.srt", with a title: "Film.2024.1080p.Subtito.tr.srt"
+function sidecarName(videoName, title) {
+  return `${videoName.replace(/\.[^./]+$/, '')}${title ? `.${title}` : ''}.${SUFFIX}.srt`;
 }
 
-function hasTurkish(names, videoName) {
+// The Turkish subtitle files next to a video (names in lower case).
+function turkishNames(names, videoName) {
   const base = videoName.replace(/\.[^./]+$/, '').toLowerCase();
-  return names.some((n) => {
-    const l = n.toLowerCase();
+  return names.map((n) => n.toLowerCase()).filter((l) => {
     if (!l.startsWith(base + '.') || !/\.(srt|ass|ssa|vtt|sub)$/.test(l)) return false;
     const tagsPart = l.slice(base.length + 1).replace(/\.(srt|ass|ssa|vtt|sub)$/, '');
     return tagsPart.split('.').some((t) => TURKISH.includes(t));
   });
 }
+
+function hasTurkish(names, videoName) {
+  return turkishNames(names, videoName).length > 0;
+}
+
+function secondTrack() {
+  const v = String(process.env.SUBS_SECOND_TRACK || 'free').trim().toLowerCase();
+  return ['always', 'off'].includes(v) ? v : 'free';
+}
+// A title for a file name: letters and digits only (Jellyfin reads dots as separators).
+const titleOf = (v, d) => String(v || '').replace(/[^A-Za-z0-9]/g, '') || d;
+const extraTitle = () => titleOf(process.env.SUBS_EXTRA_TITLE, 'Subtito');
+const translatedTitle = () => titleOf(process.env.SUBS_TRANSLATED_TITLE, 'Luna');
 
 class Subs {
   constructor(store, logError) {
@@ -72,7 +92,17 @@ class Subs {
     const all = this.store.data.subs;
     const e = all[hash] || (all[hash] = { metas: {}, since: Date.now() });
     const k = metaKey(meta);
-    if (e.metas[k]) return;
+    const old = e.metas[k];
+    if (old) {
+      // Done before the extra subtitle addon was set up: look once more, so its Turkish files can be added
+      // (existing files stay as they are).
+      if (old.result && old.v !== 2 && extra.enabled() && !/^(gave up|torrent gone|no matching)/.test(old.result)) {
+        Object.assign(old, { result: '', tries: 0, next: 0 });
+        this.store.save();
+        setImmediate(() => this.tick());
+      }
+      return;
+    }
     e.metas[k] = { type: meta.type, imdb: meta.imdb, season: meta.season, episode: meta.episode, tries: 0, next: 0, result: '' };
     this.store.save();
     setImmediate(() => this.tick());
@@ -165,30 +195,13 @@ class Subs {
       const dir = path.posix.dirname(fbPath);
       const names = await filebrowser.listDir(dir);
       if (names === null) return this.retryLater(m, 'folder not found'); // e.g. still being moved
-      if (hasTurkish(names, videoName)) {
-        m.result = 'already there';
-        this.note(videoName, m.result);
-        return this.store.save();
+      const r = await this.tracks(m, videoName, file.size, dir, names, diskPath);
+      if (r.retry) {
+        if (r.note) this.note(videoName, r.note);
+        return this.retryLater(m, r.retry);
       }
-      const got = await this.fetchTurkish(m, videoName, file.size);
-      if (!got.srt) {
-        this.note(videoName, `not yet (${got.why})`);
-        return this.retryLater(m, got.why);
-      }
-      // Line it up with the video (embedded subtitle or sound). Any problem: keep the unsynced file.
-      let text = got.srt;
-      let how = '';
-      if (sync.enabled()) {
-        const s = await sync.syncToVideo(got.srt, await filebrowser.rawSource(diskPath));
-        if (s.srt) {
-          text = s.srt;
-          how = ` (synced to ${s.ref}, ${s.shiftMs >= 0 ? '+' : ''}${(s.shiftMs / 1000).toFixed(1)} s)`;
-        } else {
-          how = ` (not synced: ${s.why})`;
-        }
-      }
-      const out = await filebrowser.upload(path.posix.join(dir, sidecarName(videoName)), Buffer.from(text, 'utf8'));
-      m.result = out === 'exists' ? 'already there' : `written${got.via || ''}${how}`;
+      m.result = r.result;
+      m.v = 2;
       this.note(videoName, m.result);
       this.store.save();
     } catch (err) {
@@ -197,55 +210,131 @@ class Subs {
     }
   }
 
-  // First the extra subtitle addon, if set: a Turkish subtitle there is used as it is; otherwise its own
-  // subtitle (English first) is what gets translated. Only when it has nothing usable is the translator addon
-  // asked for a source of its own (like a player asks: with the file name, so it picks a subtitle in sync).
-  // Only a complete translation is returned.
-  async fetchTurkish(m, videoName, size) {
-    const base = translatorBase();
+  // Decide which Turkish files a video gets, fetch and write them. Returns { result } or { retry, note }.
+  async tracks(m, videoName, size, dir, names, diskPath) {
+    const ex = extra.enabled();
+    const mode = secondTrack();
+    const cap = ex && mode !== 'off' ? 2 : 1;
+    const existing = turkishNames(names, videoName);
+    const s1 = sidecarName(videoName, extraTitle());
+    const s2 = sidecarName(videoName, `${extraTitle()}2`);
+    const ln = ex ? sidecarName(videoName, translatedTitle()) : sidecarName(videoName);
+    const has = (n) => existing.includes(n.toLowerCase());
+    // A Turkish file that is not one of the extra addon's counts as the translated one (older files included).
+    const hasTranslated = existing.some((n) => n !== s1.toLowerCase() && n !== s2.toLowerCase());
+    let count = existing.length;
+    if (count >= cap) return { result: 'already there' };
+
     const extraPart = encodeURIComponent(`filename=${encodeURIComponent(videoName)}${size ? `&videoSize=${size}` : ''}`);
-    let url;
-    let via = '';
-    if (extra.enabled()) {
+    const plan = [];
+    let extraSubs = [];
+    let extraDown = false;
+    if (ex) {
       try {
-        const extraSubs = await extra.list(m.type, stremioId(m), extraPart);
-        const tr = await extra.turkish(extraSubs);
-        if (tr) return { srt: tr, via: ` from ${extra.host()} (Turkish)` };
-        const src = await extra.source(extraSubs);
-        if (src) {
-          url = `${base}/translate/std/${Buffer.from(extra.keep(src)).toString('base64url')}.srt`;
-          via = ` (translated from ${extra.host()})`;
+        extraSubs = await extra.list(m.type, stremioId(m), extraPart);
+        const ready = await extra.turkishAll(extraSubs, 2);
+        const via = ` from ${extra.host()} (Turkish)`;
+        for (const [name, srt] of [[s1, ready[0]], [s2, ready[1]]]) {
+          if (srt && !has(name) && count < cap) {
+            plan.push({ name, srt, via });
+            count++;
+          }
         }
       } catch (err) {
-        this.logError('subtitle', err); // the message names the host only; the translator's source is tried next
+        extraDown = true;
+        this.logError('subtitle', err); // the message names the host only
       }
     }
-    if (!url) {
+    // A translation: when there is no Turkish file at all, or as the second one when that is set to "always".
+    const wantTranslation = !hasTranslated && count < cap && (count === 0 || mode === 'always');
+    if (wantTranslation && count === 0 && extraDown && m.tries < 2) {
+      return { retry: `${extra.host()} did not answer` }; // its ready Turkish would cost nothing: wait for it
+    }
+
+    const written = [];
+    let prep = null;
+    const write = async (name, srt, via) => {
+      let text = srt;
+      let how = '';
+      if (sync.enabled()) {
+        if (!prep) prep = await sync.prepare(await filebrowser.rawSource(diskPath));
+        const r = await sync.align(prep, srt);
+        if (r.srt) {
+          text = r.srt;
+          how = ` (synced to ${r.ref}, ${r.shiftMs >= 0 ? '+' : ''}${(r.shiftMs / 1000).toFixed(1)} s)`;
+        } else {
+          how = ` (not synced: ${r.why})`;
+        }
+      }
+      const out = await filebrowser.upload(path.posix.join(dir, name), Buffer.from(text, 'utf8'));
+      const label = ex ? `${name.slice(videoName.replace(/\.[^./]+$/, '').length + 1).replace(/\.[^.]+\.srt$/, '')}: ` : '';
+      written.push(out === 'exists' ? `${label}already there` : `${label}written${via}${how}`);
+    };
+    try {
+      for (const t of plan) await write(t.name, t.srt, t.via);
+      if (wantTranslation) {
+        // As the only file: the extra addon's own subtitle first. As a second file: the translator's source first.
+        const got = await this.translation(m, extraPart, extraSubs, count === 0 ? 'extra' : 'translator');
+        if (!got.srt) {
+          if (written.length) return { retry: got.why, note: `${written.join('; ')}; translation not yet (${got.why})` };
+          return { retry: got.why, note: `not yet (${got.why})` };
+        }
+        await write(ln, got.srt, got.via);
+      }
+    } finally {
+      if (prep && prep.close) prep.close();
+    }
+    if (!written.length) return { retry: 'no source subtitle for this title', note: 'not yet (no source subtitle for this title)' };
+    return { result: written.join('; ') };
+  }
+
+  // A complete Turkish translation from the translator addon. Its source: the extra addon's own subtitle
+  // (English first) or the translator's own source (asked like a player asks: with the file name, so it picks a
+  // subtitle in sync), in the order given. Returns { srt, via } or { srt: '', why }.
+  async translation(m, extraPart, extraSubs, first) {
+    const base = translatorBase();
+    const fromExtra = async () => {
+      if (!extraSubs.length) return null;
+      const src = await extra.source(extraSubs);
+      return src ? { url: `${base}/translate/std/${Buffer.from(extra.keep(src)).toString('base64url')}.srt`, via: ` (translated from ${extra.host()})` } : null;
+    };
+    const fromTranslator = async () => {
       // 90 s: a translator on a free host may first have to wake up.
       const res = await request(`${base}/subtitles/${m.type}/${stremioId(m)}/${extraPart}.json`, { timeout: 90000 });
       if (!res.ok) throw new Error(`translator list ${res.status}`);
       const list = (await res.json()).subtitles || [];
-      const first = list.find((s) => s && s.url && /\/translate\//.test(s.url));
-      if (first) {
-        // The translator writes links with its public address; use the address we reach it at instead.
-        const u = new URL(first.url);
-        url = base + u.pathname.slice(u.pathname.indexOf('/translate/')) + u.search;
+      const hit = list.find((s) => s && s.url && /\/translate\//.test(s.url));
+      if (!hit) return null;
+      // The translator writes links with its public address; use the address we reach it at instead.
+      const u = new URL(hit.url);
+      return { url: base + u.pathname.slice(u.pathname.indexOf('/translate/')) + u.search, via: '' };
+    };
+    const order = first === 'translator' ? [fromTranslator, fromExtra] : [fromExtra, fromTranslator];
+    let pick = null;
+    for (const f of order) {
+      try {
+        pick = await f();
+      } catch (err) {
+        if (f === fromTranslator) throw err;
+        this.logError('subtitle', err); // extra addon: host only
       }
+      if (pick) break;
     }
-    if (!url) return { srt: '', why: 'no source subtitle for this title' };
-    const sub = await request(url, { timeout: TRANSLATE_TIMEOUT_MS });
+    if (!pick) return { srt: '', why: 'no source subtitle for this title' };
+    const sub = await request(pick.url, { timeout: TRANSLATE_TIMEOUT_MS });
     if (!sub.ok) throw new Error(`translator subtitle ${sub.status}`);
     const text = await sub.text();
     // A finished translation is cacheable; a partial one or an error message comes with no-store.
     const complete = /max-age=[1-9]/.test(sub.headers.get('cache-control') || '');
     if (!complete) return { srt: '', why: 'translation still running or failed' };
     if (!/-->/.test(text)) return { srt: '', why: 'answer is not a subtitle' };
-    return { srt: text, via };
+    return { srt: text, via: pick.via };
   }
 
   async check() {
     if (!enabled()) return { enabled: false };
     const out = { enabled: true, suffix: `.${SUFFIX}.srt` };
+    if (extra.enabled()) out.secondTrack = secondTrack();
     if (!sync.enabled()) out.sync = 'off';
     else {
       const t = await sync.tools();
@@ -269,4 +358,4 @@ class Subs {
   }
 }
 
-module.exports = { Subs, sidecarName, hasTurkish, enabled };
+module.exports = { Subs, sidecarName, hasTurkish, turkishNames, enabled };

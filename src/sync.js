@@ -115,16 +115,15 @@ async function pickReference(video) {
   return { sub, hasAudio };
 }
 
-// Align srtText to the video. Returns { srt, ref, shiftMs } or { srt: null, why }.
-async function syncToVideo(srtText, video) {
-  if (!enabled()) return { srt: null, why: 'off' };
+// Get the video's reference once (embedded text subtitle, else the sound), for one or more subtitles.
+// Returns { ok: true, ref, refFile, close } or { ok: false, why }. Call close() when done.
+async function prepare(video) {
+  if (!enabled()) return { ok: false, why: 'off' };
   const t = await tools();
-  if (!t.ok) return { srt: null, why: `${t.missing.join(', ')} not installed` };
+  if (!t.ok) return { ok: false, why: `${t.missing.join(', ')} not installed` };
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'subsync-'));
+  const close = () => fs.rmSync(dir, { recursive: true, force: true });
   try {
-    const input = path.join(dir, 'in.srt');
-    const output = path.join(dir, 'out.srt');
-    fs.writeFileSync(input, srtText);
     const { sub, hasAudio } = await pickReference(video);
     let refFile;
     let ref;
@@ -137,26 +136,60 @@ async function syncToVideo(srtText, video) {
       }
     }
     if (!refFile) {
-      if (!hasAudio) return { srt: null, why: 'no sound and no text subtitle in the video' };
+      if (!hasAudio) {
+        close();
+        return { ok: false, why: 'no sound and no text subtitle in the video' };
+      }
       refFile = path.join(dir, 'ref.wav');
       ref = 'sound';
       const r = await run(bin('ffmpeg'), ['-nostdin', '-v', 'error', ...headerArgs(video.headers), '-i', video.url, '-map', '0:a:0', '-vn', '-sn', '-ac', '1', '-ar', '8000', '-c:a', 'pcm_s16le', '-f', 'wav', '-y', refFile]);
-      if (r.code !== 0) return { srt: null, why: 'could not read the sound' };
+      if (r.code !== 0) {
+        close();
+        return { ok: false, why: 'could not read the sound' };
+      }
     }
-    const a = await run(bin('alass'), [refFile, input, output]);
+    return { ok: true, ref, refFile, dir, close };
+  } catch (err) {
+    close();
+    return { ok: false, why: String(err.message).slice(0, 120) };
+  }
+}
+
+let seq = 0;
+// Align one subtitle to a prepared reference. Returns { srt, ref, shiftMs } or { srt: null, why }.
+async function align(prep, srtText) {
+  if (!prep || !prep.ok) return { srt: null, why: (prep && prep.why) || 'no reference' };
+  const n = ++seq;
+  const input = path.join(prep.dir, `in${n}.srt`);
+  const output = path.join(prep.dir, `out${n}.srt`);
+  try {
+    fs.writeFileSync(input, srtText);
+    const a = await run(bin('alass'), [prep.refFile, input, output]);
     if (a.code !== 0 || !fs.existsSync(output)) return { srt: null, why: `alass failed (${a.code})` };
     const synced = fs.readFileSync(output, 'utf8');
     const j = judge(srtText, synced);
     if (!j.ok) return { srt: null, why: j.why };
-    return { srt: synced, ref, shiftMs: j.shiftMs };
+    return { srt: synced, ref: prep.ref, shiftMs: j.shiftMs };
   } catch (err) {
     return { srt: null, why: String(err.message).slice(0, 120) };
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(input, { force: true });
+    fs.rmSync(output, { force: true });
   }
 }
 
-module.exports = { syncToVideo, judge, cueStarts, tools, enabled, run };
+// Align srtText to the video. Returns { srt, ref, shiftMs } or { srt: null, why }.
+async function syncToVideo(srtText, video) {
+  const prep = await prepare(video);
+  if (!prep.ok) return { srt: null, why: prep.why };
+  try {
+    return await align(prep, srtText);
+  } finally {
+    prep.close();
+  }
+}
+
+module.exports = { syncToVideo, prepare, align, judge, cueStarts, tools, enabled, run };
 
 // Self test for the install script: aligns a subtitle shifted by 5 s to its original with alass.
 // Prints "sync self-test: ok (+5.0 s)" and exits 0, or the reason and exits 1.
