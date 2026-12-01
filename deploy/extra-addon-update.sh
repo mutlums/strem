@@ -5,6 +5,9 @@
 # The addon's link holds a personal key. Put it, alone on one line, in ~/apps/nuvio/extra-addon-url.txt
 # before running (never on the command line, so it stays out of shell history). The script moves it into
 # seedbox.env as SUBS_EXTRA_ADDON_URL, deletes the file and only ever prints the link's host name.
+# SECOND_TRACK=free|always|off before "bash" sets when a video gets a second Turkish file (SUBS_SECOND_TRACK in
+# seedbox.env). Without it the current setting stays; if there is none, "free" is written: a second file only from
+# a second ready Turkish subtitle, and at most one translation per video, only when there is no ready Turkish one.
 #  1. Downloads the pinned code (src/*.js, Dockerfile), checks checksums; the seedbox copy must have no local edits.
 #  2. Backs up seedbox-app/src, the Dockerfile, seedbox.env and altyazi.env to ~/apps/nuvio/backups/extra-<time>/.
 #  3. Writes the code; adds nuvio-seedbox to the translator's ALLOWED_SUB_HOSTS in altyazi.env (so the
@@ -14,7 +17,7 @@
 #     extra addon with a known film. A failure of 1-4 puts the backup back. The extra addon not answering
 #     does not (the rest keeps working); it is reported.
 set -euo pipefail
-REF="${REF:-941ec67d9216b88ff6a12f40118d18ee840fafd4}"
+REF="${REF:-a54c27ab38f9d66636153bcc0da4a64672bae5da}"
 RAW="https://raw.githubusercontent.com/mutlums/strem/$REF"
 DIR="$HOME/apps/nuvio"
 APP="$DIR/seedbox-app"
@@ -30,15 +33,15 @@ wipe() { [ -f "$URLFILE" ] && { shred -u "$URLFILE" 2>/dev/null || rm -f "$URLFI
 # file sha256 at $REF
 NEW="
 deluge.js 4b2990b49d17e993d2f751e73d6bdc6d4ce0c1d1275de543a9c2131e2c216087
-extra.js 2917672bfe33f7b61ed3328d508d561905c3b43c4d0e49df55dcaba182039f9d
+extra.js ce3579fc1b41c8b7605910de591626b23b82521c3197b27b4e41e2f9f205e4f0
 filebrowser.js 89fcb886002fe72156cb0d087d3292b353d51b44e709dffeb247075d557e89fa
 http.js 32489583b40bf8506f5bb25f689b3ef89ef336bf9dff3a49ed9aaad83c5f2b6c
 prowlarr.js d08b022bea96f2faf82c6081597246acd5bd9cdbd2376923490cc8f2f990c5e3
 select.js 21bc679a35bcf9234caeee3e4bddfbe82e3243e16a0649175cd76b07235f59f7
 server.js 3414135185b18c591765aa2c2247b0d18af9c91103301916270219dcc3763428
 store.js 18c179deb20201ad86847f8422c2c2b86a9111269b912fb23c31d07da7c7cd68
-subs.js 24c074d9126e342b342149bb45a2c307fe619a36068b8fd6b1fbf580aa4892c9
-sync.js dc29b4592590544b09446c536f361b5ff940ac904d475bc8b4e94f79a890a52d
+subs.js 04a8cb179b2f1feb40bb823fafc23a793417ebf7a8b09d7ba097f52d16d869b5
+sync.js 845d9c618d0016bc46b5473b4f2a8125d741c8a9e13439ac28dfccb25e420b47
 torrent.js d60326d33a41f3b3a0e1b188a93534f94ee61fee87c280d8d711b47651498c2c
 Dockerfile 6faa791e2ffc8c974f530e87f7857dab95b94da585c670aeb85b56e7c7f6d297
 "
@@ -46,6 +49,7 @@ Dockerfile 6faa791e2ffc8c974f530e87f7857dab95b94da585c670aeb85b56e7c7f6d297
 KNOWN="
 deluge.js 4b2990b49d17e993d2f751e73d6bdc6d4ce0c1d1275de543a9c2131e2c216087
 extra.js 2917672bfe33f7b61ed3328d508d561905c3b43c4d0e49df55dcaba182039f9d
+extra.js ce3579fc1b41c8b7605910de591626b23b82521c3197b27b4e41e2f9f205e4f0
 filebrowser.js 5bcae8e04003f8e751c4f8ac723930271a3fb8c0adcfc5eba7d8302d7f3ba5fc
 filebrowser.js 89fcb886002fe72156cb0d087d3292b353d51b44e709dffeb247075d557e89fa
 filebrowser.js 94bf5c928081987bbc19824b410dbf89ec6c501438a02e9b0158b89b5002930f
@@ -67,11 +71,14 @@ server.js e012f2d6122616ecf54508cebc7ec3af38d3e37bc662eadef224e8db0cfff242
 server.js edc636fcfc93e7526bf29be57d9081a1d62a52bc339398a0e033c7635cb1e453
 store.js 18c179deb20201ad86847f8422c2c2b86a9111269b912fb23c31d07da7c7cd68
 store.js 4d9d6fb8239fc7dca7ca26f7d525dce6992ac2d21b95be03171bc99609d7962c
+subs.js 24c074d9126e342b342149bb45a2c307fe619a36068b8fd6b1fbf580aa4892c9
+subs.js 3f96f03acf17674af887961251a0b8cb936f607a02cef674aa005131f87195c1
+subs.js 04a8cb179b2f1feb40bb823fafc23a793417ebf7a8b09d7ba097f52d16d869b5
 subs.js 886c201c00987bc3137ef6acd4feb78cd1c6b66e1760004433ebc4eb6388af69
 subs.js 91677d2c4d0566773b522d5e5dbdd405532248467f3e7827ab3a7f3e4fd77568
-subs.js 24c074d9126e342b342149bb45a2c307fe619a36068b8fd6b1fbf580aa4892c9
 subs.js ac759a527efddd56c28d51feb72d1e4eaacedf5e4edc2e3177610d396840dc25
 subs.js c2cb2973301ff79d9483c56e0c9c53311dcabdea165bbcade8c25ae63539373f
+sync.js 845d9c618d0016bc46b5473b4f2a8125d741c8a9e13439ac28dfccb25e420b47
 sync.js db7b5936c3a183cd58334b9a94ce6afc5d57b952f679c72380c2af17dae382db
 sync.js dc29b4592590544b09446c536f361b5ff940ac904d475bc8b4e94f79a890a52d
 torrent.js d60326d33a41f3b3a0e1b188a93534f94ee61fee87c280d8d711b47651498c2c
@@ -91,6 +98,7 @@ want() { echo "$NEW" | awk -v f="$1" '$1==f{print $2}'; }
 hostof() { printf '%s' "$1" | sed -E 's#^[a-zA-Z]+://([^/]+).*#\1#'; }
 
 echo "== 1/6 Checks and download (${REF:0:7})"
+case "${SECOND_TRACK:-free}" in free|always|off) ;; *) die "SECOND_TRACK must be free, always or off." ;; esac
 [ -d "$APP/src" ] && [ -f "$APP/Dockerfile" ] || die "~/apps/nuvio/seedbox-app/src or its Dockerfile not found."
 [ -f "$SENV" ] || die "~/apps/nuvio/seedbox.env not found."
 [ -f "$TENV" ] || die "~/apps/nuvio/altyazi.env not found."
@@ -184,6 +192,18 @@ if [ -n "$URL" ]; then
   chmod 600 "$tmp"; mv "$tmp" "$SENV"
   echo "  seedbox.env: SUBS_EXTRA_ADDON_URL set ($(hostof "$URL"))"
 fi
+curst="$(grep '^SUBS_SECOND_TRACK=' "$SENV" | tail -1 | cut -d= -f2- | tr -d '"'\'' ' || true)"
+st="${SECOND_TRACK:-${curst:-free}}"
+case "$st" in free|always|off) ;; *) fail "SECOND_TRACK must be free, always or off." ;; esac
+if [ "$st" != "$curst" ]; then
+  tmp="$SENV.new"; cp -p "$SENV" "$tmp"
+  sed -i '/^SUBS_SECOND_TRACK=/d' "$tmp"
+  printf 'SUBS_SECOND_TRACK=%s\n' "$st" >> "$tmp"
+  chmod 600 "$tmp"; mv "$tmp" "$SENV"
+  echo "  seedbox.env: SUBS_SECOND_TRACK=$st"
+else
+  echo "  seedbox.env: SUBS_SECOND_TRACK=$st (kept)"
+fi
 cur="$(grep '^ALLOWED_SUB_HOSTS=' "$TENV" | tail -1 | cut -d= -f2- | tr -d '"'\'' ' || true)"
 if [ -z "$cur" ]; then new="strem.io,wyzie.io,nuvio-seedbox"
 elif printf ',%s,' "$cur" | grep -q ',nuvio-seedbox,'; then new=""
@@ -247,8 +267,10 @@ docker exec "$SVC" node -e '
 
 echo "== 6/6 Done"
 if grep -q '^SUBS_EXTRA_ADDON_URL=.' "$SENV"; then
-  echo "  New downloads: a Turkish subtitle from the extra addon is used as it is (synced); without one, its own"
-  echo "  subtitle is translated; the translator's own source only when the extra addon has nothing."
+  echo "  New downloads get up to two Turkish files: <video>.Subtito.tr.srt (and .Subtito2) are ready Turkish"
+  echo "  subtitles from the extra addon, as they are (synced); <video>.Luna.tr.srt is a translation."
+  echo "  Second file setting: $st. Existing Turkish files are kept and count toward the two."
+  echo "  A film done before: tap its ready (lightning) line in Nuvio once and the missing file is added."
 else
   echo "  The code is in, but no extra addon link is set. Write the link alone on one line to"
   echo "  ~/apps/nuvio/extra-addon-url.txt and run this same command again."
