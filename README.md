@@ -25,7 +25,8 @@ oynatıcı dosyayı doğrudan seedbox'tan çeker.
   Kapatmak için `SUBS_SYNC=off`. Gereken ffmpeg ve alass, depodaki `Dockerfile` ile imaja girer.
 - Ek altyazı eklentisi (isteğe bağlı): `SUBS_EXTRA_ADDON_URL` herhangi bir Stremio altyazı eklentisinin linki
   (ör. kişisel Subtito linki). Orada Türkçe altyazı varsa çevirmeden, olduğu gibi (senkronlanarak) yazılır.
-  Yoksa ve çevirmen kaynak bulamazsa, o eklentinin altyazısı (önce İngilizce) çevrilir: eklenti dosyayı kendisi
+  Yoksa o eklentinin kendi altyazısı (önce İngilizce) çevrilir; çevirmenin kendi kaynağına (OpenSubtitles, Wyzie)
+  yalnız o eklentide kullanılabilir altyazı yoksa gidilir. Eklenti dosyayı kendisi
   indirir ve çevirmene iç ağdan, tahmin edilemez bir adresle (`/subsrc/<id>.srt`) verir; kişisel link çevirmene,
   loglara ve durum sayfasına gitmez (yalnız alan adı görünür). Çevirmenin `ALLOWED_SUB_HOSTS` listesinde
   `nuvio-seedbox` olmalı. Kurulum: `deploy/extra-addon-update.sh`.

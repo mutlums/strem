@@ -91,8 +91,6 @@ test.before(async () => {
     if (m) {
       lists.push({ type: m[1], id: m[2], extra: decodeURIComponent(m[3]) });
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      // A title the translator has no source subtitle for.
-      if (m[2] === 'tt0000007') return res.end(JSON.stringify({ subtitles: [] }));
       // Like the real translator behind a proxy: links carry its public address.
       return res.end(JSON.stringify({ subtitles: [{ id: 'g1', lang: 'tur', url: `https://public.example/CFG/translate/std/U1JD.srt` }] }));
     }
@@ -249,7 +247,7 @@ const cp1254Vtt = Buffer.concat([
 ]);
 const ENG = '1\n00:00:05,000 --> 00:00:06,000\nGood morning\n';
 
-test('extra addon: its Turkish subtitle is used as it is; otherwise its English one is translated; the key never shows', async (t) => {
+test('extra addon: its Turkish subtitle is used as it is; otherwise its own English one is translated before the translator\'s source; the key never shows', async (t) => {
   const zlib = require('node:zlib');
   const exSrv = await listen((req, res) => {
     const u = new URL(req.url, 'http://x');
@@ -261,6 +259,7 @@ test('extra addon: its Turkish subtitle is used as it is; otherwise its English 
     const send = (subs) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ subtitles: subs })); };
     // tt0000006: answers only without the file name part.
     if (p === '/subtitles/movie/tt0000006.json') return send([{ id: 'a', lang: 'eng', url: `${base}/f/en6.srt` }, { id: 'b', lang: 'tur', url: `${base}/f/broken.srt` }, { id: 'c', lang: 'Turkish', url: `${base}/f/tr6.vtt` }]);
+    if (p.startsWith('/subtitles/movie/tt0000009')) return send([]);
     if (p.startsWith('/subtitles/movie/tt0000007/')) return send([{ id: 'd', lang: 'fre', url: `${base}/f/fr7.srt` }, { id: 'e', lang: 'en', url: `${base}/f/en7.srt.gz` }]);
     if (p === '/f/tr6.vtt') { res.writeHead(200); return res.end(cp1254Vtt); }
     if (p === '/f/broken.srt') { res.writeHead(200); return res.end('<html>error</html>'); }
@@ -298,14 +297,16 @@ test('extra addon: its Turkish subtitle is used as it is; otherwise its English 
     assert.strictEqual(translatedFrom.length, 0);
     assert.ok(extraLists.some((p) => decodeURIComponent(p).startsWith('/subtitles/movie/tt0000006/filename=Six.mkv')), 'asked with the file name first');
 
-    // 2. No Turkish there and no source at the translator: its English subtitle (gzipped) is translated,
-    //    fetched by the translator from the seedbox addon, never from the extra addon.
+    // 2. No Turkish there: its English subtitle (gzipped) is translated, even though the translator has a source
+    //    of its own; the translator fetches it from the seedbox addon, never from the extra addon.
+    const listsBefore = lists.length;
     subs.want('ggg', { type: 'movie', imdb: 'tt0000007' });
     await due(subs);
     assert.strictEqual(uploads.at(-1).path, '/downloads/Seven/Seven.tr.srt');
     assert.strictEqual(uploads.at(-1).body, ENG.replace('Good morning', 'Günaydın'));
     assert.strictEqual(store.data.subs.ggg.metas.tt0000007.result, `written (translated from ${host})`);
     assert.strictEqual(translatedFrom.length, 1);
+    assert.strictEqual(lists.length, listsBefore, "translator's own list not asked");
     assert.match(translatedFrom[0], new RegExp(`^http://127\\.0\\.0\\.1:${selfSrv.address().port}/subsrc/[0-9a-f]{40}\\.srt$`));
 
     // 3. The kept source is not served to requests that came through the public web proxy.
@@ -313,6 +314,16 @@ test('extra addon: its Turkish subtitle is used as it is; otherwise its English 
     assert.strictEqual(viaProxy.status, 404);
     assert.strictEqual((await fetch(translatedFrom[0])).status, 200);
     assert.strictEqual((await fetch(translatedFrom[0].replace(/[0-9a-f]{40}/, '0'.repeat(40)))).status, 404);
+
+    // 3b. The extra addon has nothing for the title: the translator's own source is used.
+    dirs['/downloads/Nine/'] = ['Nine.mkv'];
+    torrents.iii = { name: 'Nine', progress: 100, is_finished: true, save_path: '/home/u/downloads', files: [{ path: 'Nine/Nine.mkv', size: 1e9 }] };
+    subs.want('iii', { type: 'movie', imdb: 'tt0000009' });
+    await due(subs);
+    assert.strictEqual(uploads.at(-1).path, '/downloads/Nine/Nine.tr.srt');
+    assert.strictEqual(uploads.at(-1).body, SRT);
+    assert.strictEqual(store.data.subs.iii.metas.tt0000009.result, 'written');
+    assert.strictEqual(lists.at(-1).id, 'tt0000009');
 
     // 4. The check page shows the host and that it answers.
     const c = await subs.check();

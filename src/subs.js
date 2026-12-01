@@ -10,7 +10,7 @@
 // best with the internal Docker address, e.g. http://nuvio-altyazi:7000/<settings>  or  http://nuvio-altyazi:7000/tr
 // Empty = this feature is off.
 // SUBS_EXTRA_ADDON_URL (optional): one more subtitle addon, see extra.js. Its Turkish subtitle is used
-// without translation; else its subtitle is a translation source when the translator has none.
+// without translation; else its own subtitle is translated; the translator's own source only if it has none.
 
 const path = require('path');
 const { request, redact } = require('./http');
@@ -197,38 +197,39 @@ class Subs {
     }
   }
 
-  // First the extra subtitle addon, if set: a Turkish subtitle there is used as it is.
-  // Then the translator addon, asked like a player would (with the file name, so it picks a subtitle in sync);
-  // if it has no source subtitle, the extra addon's subtitle is translated. Only a complete translation is returned.
+  // First the extra subtitle addon, if set: a Turkish subtitle there is used as it is; otherwise its own
+  // subtitle (English first) is what gets translated. Only when it has nothing usable is the translator addon
+  // asked for a source of its own (like a player asks: with the file name, so it picks a subtitle in sync).
+  // Only a complete translation is returned.
   async fetchTurkish(m, videoName, size) {
     const base = translatorBase();
     const extraPart = encodeURIComponent(`filename=${encodeURIComponent(videoName)}${size ? `&videoSize=${size}` : ''}`);
-    let extraSubs = [];
-    if (extra.enabled()) {
-      try {
-        extraSubs = await extra.list(m.type, stremioId(m), extraPart);
-        const tr = await extra.turkish(extraSubs);
-        if (tr) return { srt: tr, via: ` from ${extra.host()} (Turkish)` };
-      } catch (err) {
-        this.logError('subtitle', err); // the message names the host only
-      }
-    }
-    // 90 s: a translator on a free host may first have to wake up.
-    const res = await request(`${base}/subtitles/${m.type}/${stremioId(m)}/${extraPart}.json`, { timeout: 90000 });
-    if (!res.ok) throw new Error(`translator list ${res.status}`);
-    const list = (await res.json()).subtitles || [];
-    const first = list.find((s) => s && s.url && /\/translate\//.test(s.url));
     let url;
     let via = '';
-    if (first) {
-      // The translator writes links with its public address; use the address we reach it at instead.
-      const u = new URL(first.url);
-      url = base + u.pathname.slice(u.pathname.indexOf('/translate/')) + u.search;
-    } else if (extraSubs.length) {
-      const src = await extra.source(extraSubs);
-      if (src) {
-        url = `${base}/translate/std/${Buffer.from(extra.keep(src)).toString('base64url')}.srt`;
-        via = ` (translated from ${extra.host()})`;
+    if (extra.enabled()) {
+      try {
+        const extraSubs = await extra.list(m.type, stremioId(m), extraPart);
+        const tr = await extra.turkish(extraSubs);
+        if (tr) return { srt: tr, via: ` from ${extra.host()} (Turkish)` };
+        const src = await extra.source(extraSubs);
+        if (src) {
+          url = `${base}/translate/std/${Buffer.from(extra.keep(src)).toString('base64url')}.srt`;
+          via = ` (translated from ${extra.host()})`;
+        }
+      } catch (err) {
+        this.logError('subtitle', err); // the message names the host only; the translator's source is tried next
+      }
+    }
+    if (!url) {
+      // 90 s: a translator on a free host may first have to wake up.
+      const res = await request(`${base}/subtitles/${m.type}/${stremioId(m)}/${extraPart}.json`, { timeout: 90000 });
+      if (!res.ok) throw new Error(`translator list ${res.status}`);
+      const list = (await res.json()).subtitles || [];
+      const first = list.find((s) => s && s.url && /\/translate\//.test(s.url));
+      if (first) {
+        // The translator writes links with its public address; use the address we reach it at instead.
+        const u = new URL(first.url);
+        url = base + u.pathname.slice(u.pathname.indexOf('/translate/')) + u.search;
       }
     }
     if (!url) return { srt: '', why: 'no source subtitle for this title' };
