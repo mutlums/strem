@@ -12,6 +12,16 @@ oynatıcı dosyayı doğrudan seedbox'tan çeker.
    20 sn içinde biterse oynar; bitmezse kısa bir "Seedbox indiriyor" videosu gösterilir.
    Sonra listeyi yeniden açınca yüzde görünür, bitince ⚡ satırına tıklanır.
 
+## Türkçe altyazı dosyası (Jellyfin / Infuse)
+`TRANSLATOR_URL` ayarlıysa, eklentiyle açılan bir film ya da bölümün indirmesi bitince eklenti
+çevirmen eklentisinden Türkçe altyazıyı alır ve videonun yanına `<video adı>.tr.srt` olarak yazar
+(Filebrowser üzerinden). Jellyfin bunu harici altyazı olarak görür, Infuse'ta "Türkçe" çıkar.
+- Her video için bir kez çeviri. Yanında zaten Türkçe altyazı varsa dokunmaz, üzerine yazmaz.
+- Çeviri yarım kalırsa (uzun film) yazmaz, 5 dk / 30 dk / 6 sa sonra tekrar dener (çevirmen önbelleğinden gelir).
+- Sezon paketinde sadece tıklanan bölüme yazar.
+- Daha önce inmiş bir film için: Nuvio'da hazır (⚡) satırına bir kez dokunmak yeter.
+- Durum: `/<ADDON_TOKEN>/status` → `subtitles`; kurulum kontrolü: `/<ADDON_TOKEN>/check` → `subtitles`.
+
 ## Güvenlik
 - Bütün adresler gizli `ADDON_TOKEN` ile başlar; token yoksa 404.
 - Anahtarlar sadece sunucudaki ortam değişkenlerinde. Listede ve loglarda Prowlarr linki,

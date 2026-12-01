@@ -109,6 +109,39 @@ async function rawFile(diskPath, range) {
   return authed(`/api/raw${encodePath(path)}?inline=true`, { headers: range ? { Range: range } : {}, timeout: 60000 });
 }
 
+// Names in one Filebrowser folder (Filebrowser path), or null if the folder isn't there (yet).
+async function listDir(dirPath) {
+  const res = await authed(`/api/resources${encodePath(dirPath.replace(/\/?$/, '/'))}`);
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`Filebrowser list ${res.status}`);
+  const d = await res.json();
+  return (d.items || []).map((i) => i.name);
+}
+
+// Write a new file (Filebrowser path). Never replaces: an existing file gives 'exists'.
+async function upload(filePath, content) {
+  const res = await authed(`/api/resources${encodePath(filePath)}?override=false`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream' },
+    body: content,
+  });
+  if (res.status === 409) return 'exists';
+  if (!res.ok) throw new Error(`Filebrowser upload ${res.status}`);
+  return 'created';
+}
+
+// Can this Filebrowser user create files? Read from the login token (a JWT holding the user's rights).
+async function canCreate() {
+  if (!jwt || Date.now() - jwtAt > JWT_MAX_AGE_MS) await login();
+  try {
+    const payload = JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url').toString('utf8'));
+    const perm = (payload.user && payload.user.perm) || {};
+    return perm.create === undefined ? null : !!perm.create;
+  } catch (_) {
+    return null; // not a JWT we can read: unknown
+  }
+}
+
 // Top folder names of Filebrowser's root, to set FILEBROWSER_PATH_PREFIX.
 async function info() {
   const res = await authed('/api/resources/');
@@ -124,4 +157,4 @@ function _reset() {
   shareCache.clear();
 }
 
-module.exports = { info, shareLink, rawFile, toFilebrowserPath, _reset };
+module.exports = { info, shareLink, rawFile, toFilebrowserPath, resolvePath, listDir, upload, canCreate, _reset };

@@ -9,7 +9,7 @@ const path = require('path');
 class Store {
   constructor(file) {
     this.file = file;
-    this.data = { refs: {}, hashes: {}, adds: [] };
+    this.data = { refs: {}, hashes: {}, adds: [], subs: {} };
     try {
       if (file && fs.existsSync(file)) this.data = { ...this.data, ...JSON.parse(fs.readFileSync(file, 'utf8')) };
     } catch {
@@ -36,6 +36,10 @@ class Store {
       if ((item.seen || 0) < keep && !this.data.hashes[ref]) delete this.data.refs[ref];
     }
     this.data.adds = this.data.adds.filter((t) => t > Date.now() - 24 * 3600e3);
+    // Subtitle jobs: forget finished ones after 30 days.
+    for (const [hash, e] of Object.entries(this.data.subs || {})) {
+      if ((e.since || 0) < keep && Object.values(e.metas || {}).every((m) => m.result)) delete this.data.subs[hash];
+    }
   }
 
   putRef(ref, item) {

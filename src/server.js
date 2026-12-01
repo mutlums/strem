@@ -10,6 +10,7 @@ const filebrowser = require('./filebrowser');
 const { infoHash, magnetHash } = require('./torrent');
 const { quality, tags, episodeMatch, pickFile, humanSize, rankScore } = require('./select');
 const { Store } = require('./store');
+const { Subs } = require('./subs');
 const { request, redact } = require('./http');
 const pkg = require('../package.json');
 
@@ -36,6 +37,9 @@ function logError(where, e) {
   errors.length = Math.min(errors.length, 30);
   console.error(`[${where}] ${msg}`);
 }
+
+// Turkish .srt next to finished downloads (only with TRANSLATOR_URL set).
+const subs = new Subs(store, logError);
 
 function manifest() {
   return {
@@ -220,6 +224,7 @@ async function play(req, res, ref, type, id) {
     logError('add', e);
     return sendAsset(res, 'error.mp4', req);
   }
+  subs.want(hash, meta);
   const until = Date.now() + PLAY_WAIT_MS;
   let st;
   for (;;) {
@@ -294,6 +299,7 @@ async function selfCheck() {
   } catch (e) {
     out.filebrowser = { ok: false, error: redact(e.message) };
   }
+  out.subtitles = await subs.check();
   return out;
 }
 
@@ -343,6 +349,7 @@ async function handle(req, res) {
       },
       playback: PLAYBACK,
       addsInLastHour: store.addsInLastHour(),
+      subtitles: { enabled: !!process.env.TRANSLATOR_URL, waiting: subs.pending(), recent: subs.recent },
       errors,
     });
   }
@@ -375,7 +382,8 @@ if (require.main === module) {
     console.error('ADDON_TOKEN must be set (16+ random characters).');
     process.exit(1);
   }
-  createServer().listen(PORT, process.env.HOST || '0.0.0.0', () => console.log(`Seedbox addon on :${PORT} (playback: ${PLAYBACK})`));
+  createServer().listen(PORT, process.env.HOST || '0.0.0.0', () => console.log(`Seedbox addon on :${PORT} (playback: ${PLAYBACK}, Turkish .srt files: ${process.env.TRANSLATOR_URL ? 'on' : 'off'})`));
+  subs.start();
 }
 
-module.exports = { createServer, store };
+module.exports = { createServer, store, subs };
