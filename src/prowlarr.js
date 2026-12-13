@@ -33,7 +33,8 @@ async function privateIndexerIds() {
   } catch {
     ids = [];
   }
-  privateCache = { ids, until: Date.now() + 3600e3 };
+  // Kept 5 minutes, so an indexer added or switched on in Prowlarr is searched within 5 minutes.
+  privateCache = { ids, until: Date.now() + 300e3 };
   return ids;
 }
 
