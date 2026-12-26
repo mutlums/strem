@@ -23,9 +23,13 @@ const path = require('path');
 const { request, redact } = require('./http');
 const deluge = require('./deluge');
 const filebrowser = require('./filebrowser');
+const prowlarr = require('./prowlarr');
 const { pickFile } = require('./select');
 const sync = require('./sync');
 const extra = require('./extra');
+
+// How often the addon may look for a torrent of a title it has no entry for (see ensure()).
+const DETECT_MS = parseInt(process.env.SUBS_DETECT_MS, 10) || 600000;
 
 const SUFFIX = (process.env.SUBS_LANG_SUFFIX || 'tr').replace(/^\.+|\.+$/g, '');
 const POLL_MS = parseInt(process.env.SUBS_POLL_MS, 10) || 60000;
@@ -113,6 +117,69 @@ class Subs {
     this.recent.unshift({ at: new Date().toISOString(), file: name, result });
     this.recent.length = Math.min(this.recent.length, 20);
     console.log(`subtitle ${result}: ${name}`);
+  }
+
+  // The Turkish subtitle files already written next to a video the user played: [{ name, path }] with Filebrowser
+  // paths. The addon's subtitle list serves these, so a player shows the synced file instead of the subtitle
+  // addon's own (unsynced) one. Empty when nothing was written yet.
+  async sidecars(meta) {
+    if (!meta || !meta.imdb) return [];
+    const key = metaKey(meta);
+    const all = this.store.data.subs || {};
+    const hash = Object.keys(all).find((h) => all[h].metas && all[h].metas[key]);
+    if (!hash) return [];
+    const m = (all[hash].metas || {})[key] || {};
+
+    // The folders worth looking in: where Deluge says the video is now, and where the .srt files were written
+    // (the torrent may be gone from Deluge, or the video moved after it finished). The first folder that has
+    // Turkish files for the video wins.
+    const cands = [];
+    const st = await deluge.status(hash).catch(() => null);
+    if (st && (st.progress >= 100 || st.is_finished)) {
+      const file = pickFile(st.files, meta);
+      if (file) {
+        const diskPath = `${String(st.save_path).replace(/\/$/, '')}/${file.path}`;
+        const fbPath = await filebrowser.resolvePath(diskPath).catch(() => '');
+        if (fbPath) cands.push({ dir: path.posix.dirname(fbPath), videoName: file.path.split('/').pop() });
+      }
+    }
+    if (m.dir && m.video) cands.push({ dir: m.dir, videoName: m.video });
+
+    for (const c of cands) {
+      const names = await filebrowser.listDir(c.dir);
+      if (names === null) continue;
+      const files = turkishNames(names, c.videoName)
+        .map((l) => names.find((n) => n.toLowerCase() === l))
+        .filter(Boolean);
+      if (files.length) return files.map((name) => ({ name, path: path.posix.join(c.dir, name) }));
+    }
+    return [];
+  }
+
+  // A title the player asked subtitles for (it was opened, whatever stream it came from): if a finished torrent
+  // of it is on the seedbox, remember it like a play would, so its Turkish file is written. A Prowlarr search
+  // runs at most once every DETECT_MS per title, and only while the addon has no entry for it at all.
+  async ensure(meta) {
+    if (!enabled() || !meta || !meta.imdb) return;
+    const k = metaKey(meta);
+    const known = Object.keys(this.store.data.subs).some((h) => this.store.data.subs[h].metas && this.store.data.subs[h].metas[k]);
+    if (known) return;
+    this.detected = this.detected || {};
+    if (this.detected[k] && Date.now() - this.detected[k] < DETECT_MS) return;
+    this.detected[k] = Date.now();
+    try {
+      const rows = await prowlarr.search(meta);
+      const torrents = await deluge.allTorrents();
+      for (const r of rows) {
+        const t = r.infoHash ? torrents[r.infoHash] : null;
+        if (t && (t.progress >= 100 || t.is_finished)) {
+          this.want(r.infoHash, meta);
+          return;
+        }
+      }
+    } catch (err) {
+      this.logError('detect', err);
+    }
   }
 
   start() {
@@ -203,6 +270,8 @@ class Subs {
       }
       m.result = r.result;
       m.v = 2;
+      m.dir = dir; // where the .srt files went: the torrent is often removed from Deluge later
+      m.video = videoName;
       this.note(videoName, m.result);
       this.store.save();
     } catch (err) {
@@ -230,10 +299,12 @@ class Subs {
     const plan = [];
     let extraSubs = [];
     let extraDown = false;
+    let extraPending = false; // the addon listed Turkish, but none of it was ready yet
     if (ex) {
       try {
         extraSubs = await extra.list(m.type, stremioId(m), extraPart);
         const ready = await extra.turkishAll(extraSubs, 2);
+        if (!ready.length && extraSubs.some((x) => extra.isTurkish(x.lang))) extraPending = true;
         const via = ` from ${extra.host()} (Turkish)`;
         for (const [name, srt] of [[s1, ready[0]], [s2, ready[1]]]) {
           if (srt && !has(name) && count < cap) {
@@ -248,8 +319,9 @@ class Subs {
     }
     // A translation: when there is no Turkish file at all, or as the second one when that is set to "always".
     const wantTranslation = !hasTranslated && count < cap && (count === 0 || mode === 'always');
-    if (wantTranslation && count === 0 && extraDown && m.tries < 2) {
-      return { retry: `${extra.host()} did not answer` }; // its ready Turkish would cost nothing: wait for it
+    if (wantTranslation && count === 0 && m.tries < 2 && (extraDown || extraPending)) {
+      // Its ready Turkish would cost nothing: wait for it (a translation is only made once it never comes).
+      return { retry: extraPending ? `${extra.host()} Turkish is still being made` : `${extra.host()} did not answer` };
     }
 
     const written = [];
