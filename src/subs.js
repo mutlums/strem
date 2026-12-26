@@ -20,11 +20,12 @@
 // Existing Turkish files are never replaced, and count toward the two.
 
 const path = require('path');
+const crypto = require('crypto');
 const { request, redact } = require('./http');
 const deluge = require('./deluge');
 const filebrowser = require('./filebrowser');
 const prowlarr = require('./prowlarr');
-const { pickFile } = require('./select');
+const { pickFile, episodeMatch } = require('./select');
 const sync = require('./sync');
 const extra = require('./extra');
 
@@ -80,20 +81,54 @@ const titleOf = (v, d) => String(v || '').replace(/[^A-Za-z0-9]/g, '') || d;
 const extraTitle = () => titleOf(process.env.SUBS_EXTRA_TITLE, 'Subtito');
 const translatedTitle = () => titleOf(process.env.SUBS_TRANSLATED_TITLE, 'Luna');
 
+// How the player shows a Turkish file this addon wrote: the title says which one it is (the extra addon's ready
+// Turkish one, its second one, or our own translation). Uses the same titles as the file names above.
+function labelOf(name) {
+  const n = String(name).toLowerCase();
+  const x = extraTitle();
+  const t = translatedTitle();
+  const tag = (v) => 'synced-' + v.toLowerCase();
+  if (n.includes(`.${x.toLowerCase()}2.`)) return { title: `Türkçe (senkronlu, ${x} 2)`, id: `seedbox-${tag(x)}2` };
+  if (n.includes(`.${x.toLowerCase()}.`)) return { title: `Türkçe (senkronlu, ${x})`, id: `seedbox-${tag(x)}` };
+  if (n.includes(`.${t.toLowerCase()}.`)) return { title: `Türkçe (senkronlu, ${t})`, id: `seedbox-${tag(t)}` };
+  return { title: 'Türkçe (senkronlu)', id: 'seedbox-synced' };
+}
+
+// A release name in a form that compares across sites: Prowlarr's title and Deluge's torrent name differ in
+// dots, spaces, case and sometimes a file extension.
+function normName(s) {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/\.(mkv|mp4|avi|m4v|ts|torrent)$/, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+// The same id the stream list keeps a search result under (server.js), so a torrent added through this addon
+// is found by its result even when the tracker gave no infohash.
+const refFor = (row) => crypto.createHash('sha1').update(String(row.guid)).digest('hex').slice(0, 20);
+
 class Subs {
   constructor(store, logError) {
     this.store = store;
     this.logError = logError || (() => {});
-    if (!store.data.subs) store.data.subs = {};
+    this.jobs(); // a store from an older version may have no subtitle list yet
     this.recent = []; // last results, for /status
     this.running = null; // the pass in progress
     this.timer = null;
   }
 
+  // The remembered videos by torrent hash (created when the store has none, e.g. a fresh or older state file).
+  jobs() {
+    const d = this.store.data;
+    if (!d.subs || typeof d.subs !== 'object') d.subs = {};
+    return d.subs;
+  }
+
   // A video the user picked: remember it so its subtitle is written once the download is done.
   want(hash, meta) {
     if (!enabled() || !hash || !meta || !meta.imdb) return;
-    const all = this.store.data.subs;
+    const all = this.jobs();
     const e = all[hash] || (all[hash] = { metas: {}, since: Date.now() });
     const k = metaKey(meta);
     const old = e.metas[k];
@@ -125,7 +160,7 @@ class Subs {
   async sidecars(meta) {
     if (!meta || !meta.imdb) return [];
     const key = metaKey(meta);
-    const all = this.store.data.subs || {};
+    const all = this.jobs();
     const hash = Object.keys(all).find((h) => all[h].metas && all[h].metas[key]);
     if (!hash) return [];
     const m = (all[hash].metas || {})[key] || {};
@@ -159,21 +194,37 @@ class Subs {
   // A title the player asked subtitles for (it was opened, whatever stream it came from): if a finished torrent
   // of it is on the seedbox, remember it like a play would, so its Turkish file is written. A Prowlarr search
   // runs at most once every DETECT_MS per title, and only while the addon has no entry for it at all.
+  // The subtitle list does not wait for this (see server.js): a slow tracker must not hold the player up.
+  // A search result is matched to a Deluge torrent by its infohash, else by the hash the addon noted when it
+  // added that result, else by the release name (private trackers often give no infohash in search results).
   async ensure(meta) {
     if (!enabled() || !meta || !meta.imdb) return;
     const k = metaKey(meta);
-    const known = Object.keys(this.store.data.subs).some((h) => this.store.data.subs[h].metas && this.store.data.subs[h].metas[k]);
+    const all = this.jobs();
+    const known = Object.keys(all).some((h) => all[h] && all[h].metas && all[h].metas[k]);
     if (known) return;
+    const now = Date.now();
     this.detected = this.detected || {};
-    if (this.detected[k] && Date.now() - this.detected[k] < DETECT_MS) return;
-    this.detected[k] = Date.now();
+    // Forget titles whose wait is over, so the list does not grow with every title ever opened.
+    for (const [key, at] of Object.entries(this.detected)) if (now - at >= DETECT_MS) delete this.detected[key];
+    if (this.detected[k]) return;
+    this.detected[k] = now;
     try {
-      const rows = await prowlarr.search(meta);
-      const torrents = await deluge.allTorrents();
+      let rows = await prowlarr.search(meta);
+      if (meta.type === 'series') rows = rows.filter((r) => episodeMatch(r.title, meta.season, meta.episode));
+      if (!rows.length) return;
+      const torrents = (await deluge.allTorrents()) || {};
+      const done = (t) => t && (t.progress >= 100 || t.is_finished);
+      const byName = {};
+      for (const [h, t] of Object.entries(torrents)) {
+        const n = normName(t && t.name);
+        if (n && done(t) && !byName[n]) byName[n] = h;
+      }
       for (const r of rows) {
-        const t = r.infoHash ? torrents[r.infoHash] : null;
-        if (t && (t.progress >= 100 || t.is_finished)) {
-          this.want(r.infoHash, meta);
+        const noted = this.store.getHash ? this.store.getHash(refFor(r)) : '';
+        const hash = [r.infoHash, noted].find((h) => h && done(torrents[h])) || byName[normName(r.title)];
+        if (hash) {
+          this.want(hash, meta);
           return;
         }
       }
@@ -196,7 +247,7 @@ class Subs {
 
   pending() {
     let n = 0;
-    for (const e of Object.values(this.store.data.subs)) for (const m of Object.values(e.metas)) if (!m.result) n++;
+    for (const e of Object.values(this.jobs())) for (const m of Object.values(e.metas)) if (!m.result) n++;
     return n;
   }
 
@@ -212,7 +263,7 @@ class Subs {
   }
 
   async pass() {
-    const all = this.store.data.subs;
+    const all = this.jobs();
     for (const [hash, e] of Object.entries(all)) {
       const open = Object.values(e.metas).filter((m) => !m.result);
       if (!open.length) continue;
@@ -431,4 +482,4 @@ class Subs {
   }
 }
 
-module.exports = { Subs, sidecarName, hasTurkish, turkishNames, enabled };
+module.exports = { Subs, sidecarName, hasTurkish, turkishNames, enabled, labelOf, normName, refFor };
