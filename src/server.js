@@ -48,7 +48,7 @@ function manifest() {
     version: pkg.version,
     name: 'Seedbox',
     description: 'Özel tracker sonuçlarını listeler; tıklayınca seedbox indirir, bitince oradan oynatır.',
-    resources: ['stream'],
+    resources: ['stream', 'subtitles'],
     types: ['movie', 'series'],
     idPrefixes: ['tt'],
     catalogs: [],
@@ -275,6 +275,73 @@ async function proxyFile(req, res, diskPath) {
   res.end();
 }
 
+// The file names are <video>.Subtito.tr.srt (a ready Turkish subtitle from the extra addon),
+// <video>.Subtito2.tr.srt (a second one) or <video>.Luna.tr.srt (our own translation). The player shows the
+// title under the language, so it says which one it is.
+const EXTRA_TITLE = (process.env.SUBS_EXTRA_TITLE || 'Subtito').trim() || 'Subtito';
+const TRANSLATED_TITLE = (process.env.SUBS_TRANSLATED_TITLE || 'Luna').trim() || 'Luna';
+function labelOf(name) {
+  const n = String(name).toLowerCase();
+  const x = EXTRA_TITLE.toLowerCase();
+  const t = TRANSLATED_TITLE.toLowerCase();
+  let title = 'Türkçe (senkronlu)';
+  let tag = 'synced';
+  if (n.includes(`.${x}2.`)) {
+    title = `Türkçe (senkronlu, ${EXTRA_TITLE} 2)`;
+    tag = 'synced-' + x.replace(/[^a-z0-9]+/g, '') + '2';
+  } else if (n.includes(`.${x}.`)) {
+    title = `Türkçe (senkronlu, ${EXTRA_TITLE})`;
+    tag = 'synced-' + x.replace(/[^a-z0-9]+/g, '');
+  } else if (n.includes(`.${t}.`)) {
+    title = `Türkçe (senkronlu, ${TRANSLATED_TITLE})`;
+    tag = 'synced-' + t.replace(/[^a-z0-9]+/g, '');
+  }
+  return { title, id: 'seedbox-' + tag };
+}
+
+// The Turkish subtitle files this addon wrote for a video, as a Stremio subtitle list. The player then shows the
+// synced file (written next to the download) instead of the subtitle addon's own, unsynced one.
+async function subtitles(req, type, id) {
+  const meta = parseId(type, id);
+  if (!meta) return [];
+  // Opening a title is enough: if a finished torrent of it is on the seedbox, the addon now works out the
+  // subtitle for it even when its play link was never used (no entry yet).
+  await subs.ensure(meta);
+  const files = await subs.sidecars(meta);
+  const base = baseUrl(req);
+  return files.map((f) => ({
+    id: labelOf(f.name).id,
+    title: labelOf(f.name).title,
+    url: `${base}/${TOKEN}/sub/${Buffer.from(f.path, 'utf8').toString('base64url')}.srt`,
+    lang: 'tur',
+  }));
+}
+
+// Only a Turkish subtitle file this addon could have written is served (the name is the Filebrowser path).
+const TURKISH_FILE = /\.(tr|tur|turkish|turkce|türkçe)\.(srt|ass|ssa|vtt|sub)$/i;
+
+async function serveSubtitle(req, res, name) {
+  const m = /^([A-Za-z0-9_-]+)\.srt$/.exec(name || '');
+  let fbPath = '';
+  try {
+    fbPath = m ? Buffer.from(m[1], 'base64url').toString('utf8') : '';
+  } catch (_) {
+    fbPath = '';
+  }
+  if (!fbPath || fbPath[0] !== '/' || !TURKISH_FILE.test(fbPath)) return json(res, 404, { error: 'not found' });
+  const up = await filebrowser.rawAt(fbPath, req.headers.range);
+  if (!up.ok && up.status !== 206) return json(res, 404, { error: 'not found' });
+  res.writeHead(200, { 'Content-Type': 'application/x-subrip; charset=utf-8', 'Cache-Control': 'no-store' });
+  const reader = up.body.getReader();
+  req.on('close', () => reader.cancel().catch(() => {}));
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!res.write(value)) await new Promise((r) => res.once('drain', r));
+  }
+  res.end();
+}
+
 // Setup check: tries each seedbox app and shows only non-secret facts (no keys, no passwords).
 async function selfCheck() {
   const out = {};
@@ -366,6 +433,17 @@ async function handle(req, res) {
       return json(res, 200, { streams: [] });
     }
   }
+  if (rest[0] === 'subtitles' && (rest.length === 3 || rest.length === 4)) {
+    const type = rest[1];
+    const id = rest[2].replace(/\.json$/, '');
+    try {
+      return json(res, 200, { subtitles: await subtitles(req, type, id) });
+    } catch (e) {
+      logError('subtitles', e);
+      return json(res, 200, { subtitles: [] });
+    }
+  }
+  if (rest[0] === 'sub' && rest.length === 2) return serveSubtitle(req, res, rest[1]);
   if (rest[0] === 'play' && rest.length === 4) return play(req, res, rest[1], rest[2], rest[3]);
   return json(res, 404, { error: 'not found' });
 }

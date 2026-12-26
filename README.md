@@ -38,6 +38,8 @@ oynatıcı dosyayı doğrudan seedbox'tan çeker.
     kişisel link çevirmene, loglara ve durum sayfasına gitmez (yalnız alan adı görünür). Çevirmenin
     `ALLOWED_SUB_HOSTS` listesinde `nuvio-seedbox` olmalı. Kurulum: `deploy/extra-addon-update.sh`.
 - Daha önce inmiş bir film için: Nuvio'da hazır (⚡) satırına bir kez dokunmak yeter.
+- Altyazı da sunulur: bir başlık açıldığında eklenti, videonun yanına yazdığı Türkçe dosyaları
+  `Türkçe (senkronlu…)` adlarıyla listeler; oyuncu altyazı eklentisinin senkronsuz hâli yerine bunu seçer.
 - Durum: `/<ADDON_TOKEN>/status` → `subtitles`; kurulum kontrolü: `/<ADDON_TOKEN>/check` → `subtitles`.
 
 ## Güvenlik

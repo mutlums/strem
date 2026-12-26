@@ -109,6 +109,11 @@ async function rawFile(diskPath, range) {
   return authed(`/api/raw${encodePath(path)}?inline=true`, { headers: range ? { Range: range } : {}, timeout: 60000 });
 }
 
+// The raw bytes of a file, by its Filebrowser path (already resolved, e.g. one this addon wrote).
+async function rawAt(fbPath, range) {
+  return authed(`/api/raw${encodePath(fbPath)}?inline=true`, { headers: range ? { Range: range } : {}, timeout: 60000 });
+}
+
 // For ffmpeg (automatic subtitle sync): the file's raw address and the login header to send with it.
 // A fresh login, so the token lasts for the whole read (Filebrowser's default is 2 hours).
 async function rawSource(diskPath) {
@@ -165,4 +170,4 @@ function _reset() {
   shareCache.clear();
 }
 
-module.exports = { info, rawSource, shareLink, rawFile, toFilebrowserPath, resolvePath, listDir, upload, canCreate, _reset };
+module.exports = { info, rawSource, shareLink, rawFile, rawAt, toFilebrowserPath, resolvePath, listDir, upload, canCreate, _reset };
