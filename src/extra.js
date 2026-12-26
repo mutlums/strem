@@ -123,6 +123,23 @@ function toSrt(text) {
   return cues.join('\n');
 }
 
+// The cues of an SRT text as [startMs, endMs].
+const CUE = /(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})/g;
+function cueMs(p) {
+  const ms = (h, m, s, f) => ((+h * 60 + +m) * 60 + +s) * 1000 + +String(f).padEnd(3, '0');
+  return [ms(p[1], p[2], p[3], p[4]), ms(p[5], p[6], p[7], p[8])];
+}
+
+// While its AI translation is still running Subtito answers with a one-cue "your subtitles are being made"
+// notice. That is not a subtitle: a real one never has a single cue covering most of the film. Treating it as
+// ready wrote that notice next to the video (and reported it as synced).
+const NOT_READY_MS = 300000;
+function notReady(srt) {
+  const cues = [...String(srt).matchAll(CUE)].map(cueMs);
+  if (cues.length > 1) return false;
+  return !cues.length || cues[0][1] - cues[0][0] > NOT_READY_MS;
+}
+
 // Download one of the addon's subtitles as SRT text ('' if it is not a usable subtitle).
 async function download(url) {
   let res;
@@ -135,7 +152,8 @@ async function download(url) {
   const buf = Buffer.from(await res.arrayBuffer());
   if (!buf.length || buf.length > MAX_BYTES) return '';
   const srt = toSrt(toText(buf));
-  return /-->/.test(srt) ? srt : '';
+  if (!/-->/.test(srt)) return '';
+  return notReady(srt) ? '' : srt;
 }
 
 // The first Turkish subtitle of the list that downloads fine ('' if none).
@@ -223,4 +241,4 @@ async function check() {
   return out;
 }
 
-module.exports = { enabled, host, list, turkish, turkishAll, source, keep, serve, check, toSrt, toText, isTurkish, isTurkishAi };
+module.exports = { enabled, host, list, turkish, turkishAll, source, keep, serve, check, toSrt, toText, isTurkish, isTurkishAi, notReady };
