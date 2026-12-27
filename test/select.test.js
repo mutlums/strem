@@ -51,3 +51,22 @@ test('seedbox disk path -> Filebrowser path', () => {
   assert.strictEqual(toFilebrowserPath('/home/hd1/u//torrents/completed/Film/Film.mkv', roots), '/torrents/completed/Film/Film.mkv');
   assert.strictEqual(toFilebrowserPath('/home/u/other/Film.mkv', roots), '/home/u/other/Film.mkv');
 });
+
+test('season pack whose files name only the episode (EP01, E01, " - 01", 第1話)', () => {
+  const { packEpisodeNumber } = require('../src/select');
+  const dir = '[MagicStar] Hanzaisha [WEBDL] [1080p] [AMZN]';
+  const files = [1, 2, 3, 10].map((n) => ({ path: `${dir}/[MagicStar] Hanzaisha EP${String(n).padStart(2, '0')} [WEBDL] [1080p] [AMZN].mkv`, size: 1000 + n }));
+  assert.strictEqual(pickFile(files, { type: 'series', season: 1, episode: 1 }).path, files[0].path);
+  assert.strictEqual(pickFile(files, { type: 'series', season: 1, episode: 10 }).path, files[3].path);
+  assert.strictEqual(pickFile(files, { type: 'series', season: 1, episode: 5 }), null);
+  assert.strictEqual(packEpisodeNumber('Show.E07.1080p.WEB-DL.H.264.mkv'), 7);
+  assert.strictEqual(packEpisodeNumber('Show Episode 3 [1080p].mp4'), 3);
+  assert.strictEqual(packEpisodeNumber('[Group] Show - 04 [1080p].mkv'), 4);
+  assert.strictEqual(packEpisodeNumber('ドラマ 第12話.mkv'), 12);
+  assert.strictEqual(packEpisodeNumber('드라마 5화.mkv'), 5);
+  // Nothing that is only a resolution, codec, audio or year counts as an episode.
+  assert.strictEqual(packEpisodeNumber('Film.2026.1080p.AMZN.WEB-DL.DD+.2.0.H.264-MagicStar.mkv'), null);
+  assert.strictEqual(packEpisodeNumber('Show.2026.1080p.E-AC3.x265.mkv'), null);
+  // Names with a season marker still go through the season-aware matcher only.
+  assert.strictEqual(packEpisodeNumber('Show.S02E01.mkv'), null);
+});

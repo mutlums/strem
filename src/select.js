@@ -45,13 +45,31 @@ function episodeMatch(title, season, episode) {
   return null;
 }
 
+// Episode number in a file name inside a season pack that names episodes without the season,
+// e.g. "Show EP01 [1080p].mkv", "Show.E01.mkv", "Show Episode 1.mkv", "Show - 01 [1080p].mkv",
+// "第1話", "1화". Returns the number, or null when the name shows none (or a season marker).
+function packEpisodeNumber(name) {
+  const base = name.replace(/\.[a-z0-9]{2,4}$/i, '');
+  if (/s\d{1,2}[ ._-]?e\d{1,3}/i.test(base) || /\d{1,2}x\d{2,3}/i.test(base)) return null;
+  const m =
+    /(?:^|[^a-z0-9])(?:ep(?:isode)?|e)[ ._-]?(\d{1,3})(?![0-9p])/i.exec(base) ||
+    /第\s*(\d{1,3})\s*[話话集回]/.exec(base) ||
+    /(?:^|[^0-9])(\d{1,3})\s*화/.exec(base) ||
+    /\s-\s(\d{1,3})(?=$|[\s.\[(_v])/i.exec(base);
+  return m ? Number(m[1]) : null;
+}
+
 // Pick the file to play from a finished torrent's file list (Deluge 'files' field).
 function pickFile(files, meta) {
   const vids = (files || []).filter((f) => VIDEO_EXT.test(f.path) && !/sample|trailer|extras?\//i.test(f.path));
   if (!vids.length) return null;
   if (meta.type === 'series') {
-    const hit = vids.filter((f) => episodeMatch(f.path.split('/').pop(), meta.season, meta.episode) === 'episode');
+    const fileName = (f) => f.path.split('/').pop();
+    const hit = vids.filter((f) => episodeMatch(fileName(f), meta.season, meta.episode) === 'episode');
     if (hit.length) return hit.sort((a, b) => b.size - a.size)[0];
+    // A season pack whose files name only the episode (EP01, E01, " - 01", 第1話 ...).
+    const byNumber = vids.filter((f) => packEpisodeNumber(fileName(f)) === Number(meta.episode));
+    if (byNumber.length) return byNumber.sort((a, b) => b.size - a.size)[0];
     if (vids.length > 1) return null; // a pack without this episode: don't play the wrong one
   }
   return vids.sort((a, b) => b.size - a.size)[0];
@@ -68,4 +86,4 @@ function rankScore(item) {
   return (item.ready ? 1e6 : 0) + (item.kind === 'episode' ? 1e5 : 0) + q * 1e4 + Math.min(item.seeders, 9999);
 }
 
-module.exports = { quality, tags, episodeMatch, pickFile, humanSize, rankScore, VIDEO_EXT };
+module.exports = { quality, tags, episodeMatch, packEpisodeNumber, pickFile, humanSize, rankScore, VIDEO_EXT };
