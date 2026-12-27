@@ -375,6 +375,7 @@ test('extra addon: ready Turkish files as they are, a translation only when ther
     await due(subs);
     assert.deepStrictEqual(written('Fourteen'), ['Fourteen.Subtito.tr.srt']);
     assert.strictEqual(body('Fourteen', 'Fourteen.Subtito.tr.srt'), TR_B);
+    assert.deepStrictEqual(store.data.subs.nnn.metas.tt0000014.models, { 'fourteen.subtito.tr.srt': 'Gemini' }, 'model from its label');
     assert.strictEqual(translatedFrom.length, transBefore);
     assert.strictEqual(lists.length, listsBefore);
     add('ooo', 'Fifteen');
@@ -382,6 +383,7 @@ test('extra addon: ready Turkish files as they are, a translation only when ther
     await due(subs);
     assert.deepStrictEqual(written('Fifteen'), ['Fifteen.Subtito.tr.srt', 'Fifteen.Subtito2.tr.srt']);
     assert.strictEqual(body('Fifteen', 'Fifteen.Subtito.tr.srt'), TR_A, 'usual Turkish code first');
+    assert.deepStrictEqual(store.data.subs.ooo.metas.tt0000015.models, { 'fifteen.subtito2.tr.srt': 'GPT-6 Luna' }, 'model from its code');
 
     // 7. "always": one ready Turkish subtitle plus a translation from the translator's own source.
     process.env.SUBS_SECOND_TRACK = 'always';

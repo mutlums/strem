@@ -290,3 +290,52 @@ test('a state file without a subtitle list: no error, the list is made', async (
   await subs.ensure({ type: 'movie', imdb: 'tt0000005' });
   assert.strictEqual(known('tt0000005'), 'h5');
 });
+
+test('Subtito file written before the model was noted: the list finds the model by its lines, once', async (t) => {
+  const GEMINI = SRT_A.replace('00:00:01,000', '00:00:01,700').replace('00:00:03,000', '00:00:03,700'); // same lines, other times
+  const LUNA = '1\n00:00:01,000 --> 00:00:02,000\nSelam\n\n2\n00:00:03,000 --> 00:00:04,000\nAlem\n';
+  const asked = [];
+  const exSrv = await listen((req, res) => {
+    const u = new URL(req.url, 'http://x');
+    const base = `http://127.0.0.1:${exSrv.address().port}/k`;
+    asked.push(u.pathname);
+    if (u.pathname === '/k/subtitles/movie/tt0000001.json') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ subtitles: [
+        { lang: 'eng', url: `${base}/en.srt` },
+        { lang: 'Turpby', label: '🌙 GPT-6 Luna', url: `${base}/luna.srt` },
+        { lang: 'Turuqe', label: '⚡ Gemini 3.8 Flash', url: `${base}/gemini.srt` },
+      ] }));
+    }
+    if (u.pathname === '/k/luna.srt') { res.writeHead(200); return res.end(LUNA); }
+    if (u.pathname === '/k/gemini.srt') { res.writeHead(200); return res.end(GEMINI); }
+    res.writeHead(404);
+    res.end();
+  });
+  process.env.SUBS_EXTRA_ADDON_URL = `http://127.0.0.1:${exSrv.address().port}/k/manifest.json`;
+  t.after(() => { exSrv.close(); delete process.env.SUBS_EXTRA_ADDON_URL; });
+
+  subs.jobs().ha = { since: Date.now(), metas: { tt0000001: { type: 'movie', imdb: 'tt0000001', tries: 0, next: 0, result: 'written' } } };
+  const titles = async () => (await list('tt0000001')).map((s) => s.title).sort();
+  assert.deepStrictEqual(await titles(), ['Türkçe (senkronlu, Luna)', 'Türkçe (senkronlu, Subtito)']);
+  for (let i = 0; i < 50 && !(store.data.subs.ha.metas.tt0000001.models || {})['a.subtito.tr.srt']; i++) await sleep(20);
+  assert.deepStrictEqual(await titles(), ['Türkçe (senkronlu, Luna)', 'Türkçe (senkronlu, Subtito · Gemini 3.8 Flash)']);
+  const n = asked.length;
+  await list('tt0000001');
+  await sleep(50);
+  assert.strictEqual(asked.length, n, 'not looked up again');
+});
+
+test('labels and model names', () => {
+  const { labelOf } = subsMod;
+  assert.strictEqual(labelOf('Film.Subtito.tr.srt', 'GPT-6 Luna').title, 'Türkçe (senkronlu, Subtito · GPT-6 Luna)');
+  assert.strictEqual(labelOf('Film.Subtito2.tr.srt', 'Gemini 3.8 Flash').title, 'Türkçe (senkronlu, Subtito · Gemini 3.8 Flash)');
+  assert.strictEqual(labelOf('Film.Subtito2.tr.srt', 'Gemini 3.8 Flash').id, 'seedbox-synced-subtito2');
+  assert.strictEqual(labelOf('Film.Luna.tr.srt', 'x').title, 'Türkçe (senkronlu, Luna)');
+  assert.strictEqual(extra.modelOf({ lang: 'Turuqe', label: '⚡ Gemini 3.8 Flash' }), 'Gemini 3.8 Flash');
+  assert.strictEqual(extra.modelOf({ lang: 'Turpby', label: '🌙 GPT-6 Luna' }), 'GPT-6 Luna');
+  assert.strictEqual(extra.modelOf({ lang: 'Turpby', label: '' }), 'GPT-6 Luna', 'known code without a label');
+  assert.strictEqual(extra.modelOf({ lang: 'Turzzz', label: '' }), '');
+  assert.strictEqual(extra.modelOf({ lang: 'tur', label: 'Some Uploader' }), '', 'an ordinary Turkish subtitle has no model');
+  assert.strictEqual(extra.modelOf({ lang: 'Turuqe', label: '<b>x</b>'.repeat(20) }).length <= 40, true);
+});

@@ -83,13 +83,16 @@ const translatedTitle = () => titleOf(process.env.SUBS_TRANSLATED_TITLE, 'Luna')
 
 // How the player shows a Turkish file this addon wrote: the title says which one it is (the extra addon's ready
 // Turkish one, its second one, or our own translation). Uses the same titles as the file names above.
-function labelOf(name) {
+// With the model that made an extra addon's AI translation (e.g. "GPT-6 Luna"), the title names it instead of
+// the plain number: "Türkçe (senkronlu, Subtito · GPT-6 Luna)".
+function labelOf(name, model) {
   const n = String(name).toLowerCase();
   const x = extraTitle();
   const t = translatedTitle();
   const tag = (v) => 'synced-' + v.toLowerCase();
-  if (n.includes(`.${x.toLowerCase()}2.`)) return { title: `Türkçe (senkronlu, ${x} 2)`, id: `seedbox-${tag(x)}2` };
-  if (n.includes(`.${x.toLowerCase()}.`)) return { title: `Türkçe (senkronlu, ${x})`, id: `seedbox-${tag(x)}` };
+  const mo = String(model || '').trim();
+  if (n.includes(`.${x.toLowerCase()}2.`)) return { title: `Türkçe (senkronlu, ${x} ${mo ? `· ${mo}` : '2'})`, id: `seedbox-${tag(x)}2` };
+  if (n.includes(`.${x.toLowerCase()}.`)) return { title: `Türkçe (senkronlu, ${x}${mo ? ` · ${mo}` : ''})`, id: `seedbox-${tag(x)}` };
   if (n.includes(`.${t.toLowerCase()}.`)) return { title: `Türkçe (senkronlu, ${t})`, id: `seedbox-${tag(t)}` };
   return { title: 'Türkçe (senkronlu)', id: 'seedbox-synced' };
 }
@@ -215,9 +218,46 @@ class Subs {
       const files = turkishNames(names, c.videoName)
         .map((l) => names.find((n) => n.toLowerCase() === l))
         .filter(Boolean);
-      if (files.length) return files.map((name) => ({ name, path: path.posix.join(c.dir, name) }));
+      if (files.length) {
+        const models = m.models || {};
+        const out = files.map((name) => ({ name, path: path.posix.join(c.dir, name), model: models[name.toLowerCase()] || '' }));
+        this.findModels(m, meta, out);
+        return out;
+      }
     }
     return [];
+  }
+
+  // Files from the extra addon written before the model was noted (or by an older version): find which of its
+  // AI translations each one is, by comparing the lines (the synced copy has other times), in the background
+  // and at most once every 6 hours per video. The next subtitle list shows the model.
+  findModels(m, meta, files) {
+    const x = extraTitle().toLowerCase();
+    const open = files.filter((f) => !f.model && new RegExp(`\\.${x}2?\\.`).test(f.name.toLowerCase()));
+    if (!open.length || !extra.enabled() || Date.now() - (m.modelsAt || 0) < 6 * 3600e3) return;
+    m.modelsAt = Date.now();
+    (async () => {
+      const ai = (await extra.list(meta.type, stremioId(meta), '')).filter((s) => extra.modelOf(s));
+      if (!ai.length) return;
+      const theirs = [];
+      for (const s of ai.slice(0, 4)) {
+        const srt = await extra.turkishAll([s], 1);
+        if (srt[0]) theirs.push({ text: extra.cueText(srt[0]), model: extra.modelOf(s) });
+      }
+      let found = 0;
+      for (const f of open) {
+        const res = await filebrowser.rawAt(f.path);
+        if (res.status !== 200) continue;
+        const mine = extra.cueText(await res.text());
+        const hit = mine && theirs.find((t) => t.text === mine);
+        if (hit) {
+          m.models = m.models || {};
+          m.models[f.name.toLowerCase()] = hit.model;
+          found++;
+        }
+      }
+      if (found) this.store.save();
+    })().catch((err) => this.logError('subtitle', err));
   }
 
   // A title the player asked subtitles for (it was opened, whatever stream it came from): if a finished torrent
@@ -383,12 +423,12 @@ class Subs {
     if (ex) {
       try {
         extraSubs = await extra.list(m.type, stremioId(m), extraPart);
-        const ready = await extra.turkishAll(extraSubs, 2);
+        const ready = await extra.turkishAllInfo(extraSubs, 2);
         if (!ready.length && extraSubs.some((x) => extra.isTurkish(x.lang))) extraPending = true;
         const via = ` from ${extra.host()} (Turkish)`;
-        for (const [name, srt] of [[s1, ready[0]], [s2, ready[1]]]) {
-          if (srt && !has(name) && count < cap) {
-            plan.push({ name, srt, via });
+        for (const [name, r] of [[s1, ready[0]], [s2, ready[1]]]) {
+          if (r && !has(name) && count < cap) {
+            plan.push({ name, srt: r.srt, via, model: r.model });
             count++;
           }
         }
@@ -406,7 +446,7 @@ class Subs {
 
     const written = [];
     let prep = null;
-    const write = async (name, srt, via) => {
+    const write = async (name, srt, via, model) => {
       let text = srt;
       let how = '';
       if (sync.enabled()) {
@@ -420,11 +460,15 @@ class Subs {
         }
       }
       const out = await filebrowser.upload(path.posix.join(dir, name), Buffer.from(text, 'utf8'));
+      if (model && out !== 'exists') {
+        m.models = m.models || {};
+        m.models[name.toLowerCase()] = model; // for the player's subtitle menu (labelOf)
+      }
       const label = ex ? `${name.slice(videoName.replace(/\.[^./]+$/, '').length + 1).replace(/\.[^.]+\.srt$/, '')}: ` : '';
       written.push(out === 'exists' ? `${label}already there` : `${label}written${via}${how}`);
     };
     try {
-      for (const t of plan) await write(t.name, t.srt, t.via);
+      for (const t of plan) await write(t.name, t.srt, t.via, t.model);
       if (wantTranslation) {
         // As the only file: the extra addon's own subtitle first. As a second file: the translator's source first.
         const got = await this.translation(m, extraPart, extraSubs, count === 0 ? 'extra' : 'translator');

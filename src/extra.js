@@ -83,7 +83,18 @@ async function list(type, id, extra) {
   let r = extra ? await ask(`/subtitles/${type}/${id}/${extra}.json`) : { status: 0 };
   if (!r.subs) r = await ask(`/subtitles/${type}/${id}.json`);
   if (!r.subs) throw new Error(`${host()} list ${r.status}`);
-  return r.subs.map((s) => ({ url: s.url, lang: String(s.lang || '') }));
+  return r.subs.map((s) => ({ url: s.url, lang: String(s.lang || ''), label: String(s.label || s.title || s.name || '') }));
+}
+
+// Subtito's AI translations carry the model in their label ("⚡ Gemini 3.8 Flash", "🌙 GPT-6 Luna"). When a list
+// has no label, its made-up code still tells the model (seen on 1 Dec 2026).
+const MODEL_BY_CODE = { turuqe: 'Gemini 3.8 Flash', turpby: 'GPT-6 Luna' };
+// The model that made one of the addon's AI Turkish subtitles ('' for an ordinary one): letters, digits and
+// a few signs only, at most 40 characters (it goes into a player's subtitle menu).
+function modelOf(sub) {
+  if (!sub || !isTurkishAi(sub.lang)) return '';
+  const label = String(sub.label || '').replace(/[^\p{L}\p{N} .+\-]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 40).trim();
+  return label || MODEL_BY_CODE[String(sub.lang).trim().toLowerCase()] || '';
 }
 
 // Bytes -> text: gzip unpacked, UTF-8, or the Turkish Windows code page that old .srt files often use.
@@ -165,8 +176,9 @@ async function turkish(subs) {
   return '';
 }
 
-// Up to max different Turkish subtitles of the list that download fine (two entries with the same text count once).
-async function turkishAll(subs, max = 2) {
+// Up to max different Turkish subtitles of the list that download fine (two entries with the same text count
+// once), as [{ srt, model }] (model: see modelOf).
+async function turkishAllInfo(subs, max = 2) {
   const out = [];
   const seen = new Set();
   // Subtitles listed under a usual Turkish code first, the addon's own AI translations after them.
@@ -178,10 +190,27 @@ async function turkishAll(subs, max = 2) {
     const key = srt.replace(/\s+/g, ' ').trim();
     if (srt && !seen.has(key)) {
       seen.add(key);
-      out.push(srt);
+      out.push({ srt, model: modelOf(s) });
     }
   }
   return out;
+}
+
+// The same, texts only.
+async function turkishAll(subs, max = 2) {
+  return (await turkishAllInfo(subs, max)).map((x) => x.srt);
+}
+
+// The words of a subtitle without its numbers and times, to tell whether two files are the same translation
+// (a synced copy has other times but the same lines).
+function cueText(srt) {
+  return String(srt)
+    .replace(/\r/g, '')
+    .split('\n')
+    .filter((l) => l.trim() && !/^\d+$/.test(l.trim()) && !/-->/.test(l))
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 // A subtitle to translate: English first, then any other non-Turkish one ('' if none).
@@ -241,4 +270,4 @@ async function check() {
   return out;
 }
 
-module.exports = { enabled, host, list, turkish, turkishAll, source, keep, serve, check, toSrt, toText, isTurkish, isTurkishAi, notReady };
+module.exports = { enabled, host, list, turkish, turkishAll, turkishAllInfo, modelOf, cueText, source, keep, serve, check, toSrt, toText, isTurkish, isTurkishAi, notReady };

@@ -283,7 +283,7 @@ async function subtitles(req, type, id) {
   const files = await subs.sidecars(meta);
   const base = baseUrl(req);
   return files.map((f) => {
-    const label = labelOf(f.name);
+    const label = labelOf(f.name, f.model);
     return {
       id: label.id,
       title: label.title,
