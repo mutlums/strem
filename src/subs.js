@@ -113,6 +113,7 @@ class Subs {
     this.store = store;
     this.logError = logError || (() => {});
     this.jobs(); // a store from an older version may have no subtitle list yet
+    this.retryNoMatch(); // a newer version may find the video now (e.g. a pack naming episodes EP01)
     this.recent = []; // last results, for /status
     this.running = null; // the pass in progress
     this.timer = null;
@@ -125,6 +126,27 @@ class Subs {
     return d.subs;
   }
 
+  // Videos whose file could not be picked from the torrent were closed for good. Open them again (once per
+  // start), so a fix in the file picking (or a moved/renamed file) gets them their subtitle without a replay.
+  // Returns how many were opened.
+  retryNoMatch() {
+    let n = 0;
+    for (const e of Object.values(this.jobs())) {
+      let opened = false;
+      for (const m of Object.values((e && e.metas) || {})) {
+        if (m && /^no matching video file/.test(m.result || '')) {
+          Object.assign(m, { result: '', tries: 0, next: 0 });
+          opened = true;
+          n++;
+        }
+      }
+      // An old entry must not be given up at once as "download not finished in time": allow one more day.
+      if (opened) e.since = Math.max(e.since || 0, Date.now() - (GIVE_UP_DAYS - 1) * 86400e3);
+    }
+    if (n) this.store.save();
+    return n;
+  }
+
   // A video the user picked: remember it so its subtitle is written once the download is done.
   want(hash, meta) {
     if (!enabled() || !hash || !meta || !meta.imdb) return;
@@ -133,6 +155,13 @@ class Subs {
     const k = metaKey(meta);
     const old = e.metas[k];
     if (old) {
+      // The file could not be picked last time (e.g. before a fix in the file picking): try again on this play.
+      if (/^no matching video file/.test(old.result || '')) {
+        Object.assign(old, { result: '', tries: 0, next: 0 });
+        this.store.save();
+        setImmediate(() => this.tick());
+        return;
+      }
       // Done before the extra subtitle addon was set up: look once more, so its Turkish files can be added
       // (existing files stay as they are).
       // Not when the old file already is the extra addon's ready Turkish one (older versions named it .tr.srt).

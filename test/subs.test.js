@@ -436,3 +436,28 @@ test('extra addon helpers: language names, VTT to SRT, broken link setting', asy
   }
   assert.strictEqual(await extra.check(), undefined);
 });
+
+test('a video closed as "no matching video file" is tried again: at start and on the next play', async () => {
+  const k1 = 'tt0000020:1:1';
+  const k2 = 'tt0000020:1:2';
+  const stuck = () => ({ type: 'series', imdb: 'tt0000020', season: 1, episode: 1, tries: 0, next: 0, result: 'no matching video file' });
+  store.data.subs.bbb.metas[k1] = stuck();
+  store.data.subs.bbb.metas[k2] = { ...stuck(), episode: 2, result: 'gave up: no source' };
+  const old = store.data.subs.bbb.since;
+  store.data.subs.bbb.since = Date.now() - 30 * 86400e3; // played long ago
+  const subs = new Subs(store);
+  assert.strictEqual(store.data.subs.bbb.metas[k1].result, '', 'reopened at start');
+  assert.strictEqual(store.data.subs.bbb.metas[k2].result, 'gave up: no source', 'other results untouched');
+  await due(subs);
+  assert.ok(uploads.some((u) => u.path === '/downloads/Show.S01/Show.S01E01.tr.srt'), 'subtitle written for the episode');
+  assert.notStrictEqual(store.data.subs.bbb.metas[k1].result, '');
+  assert.ok(!/^gave up \(download/.test(store.data.subs.bbb.metas[k1].result));
+
+  // Closed again while running (no restart): the next play opens it again.
+  store.data.subs.bbb.metas[k1].result = 'no matching video file';
+  subs.want('bbb', { type: 'series', imdb: 'tt0000020', season: 1, episode: 1 });
+  assert.strictEqual(store.data.subs.bbb.metas[k1].result, '');
+  await due(subs);
+  assert.notStrictEqual(store.data.subs.bbb.metas[k1].result, '');
+  store.data.subs.bbb.since = old;
+});
