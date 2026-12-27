@@ -160,3 +160,30 @@ test('without alass the subtitle is left as it is', async () => {
     delete require.cache[require.resolve('../src/sync')];
   }
 });
+
+test('a failed tool check is tried again after a few minutes, not cached for good', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'toolstest-'));
+  const flag = path.join(dir, 'ok');
+  const fake = path.join(dir, 'tool');
+  // Fails until the flag file exists (like a check that timed out while the box was busy).
+  fs.writeFileSync(fake, `#!/bin/sh\n[ -f "${flag}" ]\n`, { mode: 0o755 });
+  const saved = ['ALASS_PATH', 'FFMPEG_PATH', 'FFPROBE_PATH'].map((k) => [k, process.env[k]]);
+  for (const [k] of saved) process.env[k] = fake;
+  const realNow = Date.now;
+  try {
+    const { tools } = require('../src/sync');
+    assert.strictEqual((await tools()).ok, false);
+    fs.writeFileSync(flag, '');
+    assert.strictEqual((await tools()).ok, false, 'still cached right after');
+    const t0 = realNow();
+    Date.now = () => t0 + 6 * 60e3;
+    assert.strictEqual((await tools()).ok, true, 'checked again after 5 minutes');
+    fs.rmSync(flag);
+    Date.now = () => t0 + 60 * 60e3;
+    assert.strictEqual((await tools()).ok, true, 'a success stays cached');
+  } finally {
+    Date.now = realNow;
+    for (const [k, v] of saved) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -58,13 +58,17 @@ function run(cmd, args, { timeout = timeoutMs(), nice = true } = {}) {
   });
 }
 
-// Are alass, ffmpeg and ffprobe there? Cached.
+// Are alass, ffmpeg and ffprobe there? A success is cached; a failure only for TOOLS_RETRY_MS, because a
+// check that timed out while the box was busy (e.g. right after a restart) must not switch sync off for good.
+const TOOLS_RETRY_MS = 5 * 60e3;
 let toolsOk = null;
 let toolsKey = '';
+let toolsAt = 0;
 async function tools() {
   const key = ['alass', 'ffmpeg', 'ffprobe'].map(bin).join('|');
-  if (toolsOk !== null && toolsKey === key) return toolsOk;
+  if (toolsOk !== null && toolsKey === key && (toolsOk.ok || Date.now() - toolsAt < TOOLS_RETRY_MS)) return toolsOk;
   toolsKey = key;
+  toolsAt = Date.now();
   const checks = await Promise.all([
     run(bin('alass'), ['--help'], { timeout: 15000, nice: false }),
     run(bin('ffmpeg'), ['-version'], { timeout: 15000, nice: false }),
