@@ -196,6 +196,7 @@ test('subtitle list: the Turkish files next to the video, labelled, with addon l
   assert.deepStrictEqual(subtitles.map((s) => s.title).sort(), ['Türkçe (senkronlu, Luna)', 'Türkçe (senkronlu, Subtito)']);
   for (const s of subtitles) {
     assert.strictEqual(s.lang, 'tur');
+    assert.strictEqual(s.label, s.title, 'name also in "label" (Nuvio reads that one)');
     assert.match(s.url, new RegExp(`^${appUrl}/${TOKEN}/sub/[A-Za-z0-9_-]+\\.srt$`));
   }
   const sub = subtitles.find((s) => s.title.includes('Subtito'));

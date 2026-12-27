@@ -286,6 +286,9 @@ async function subtitles(req, type, id) {
     const label = labelOf(f.name, f.model);
     return {
       id: label.id,
+      // Players read the name from different fields: Nuvio from "label" (Subtito sends it there too), others
+      // from "title".
+      label: label.title,
       title: label.title,
       url: `${base}/${TOKEN}/sub/${Buffer.from(f.path, 'utf8').toString('base64url')}.srt`,
       lang: 'tur',
