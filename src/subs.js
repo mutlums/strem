@@ -85,16 +85,18 @@ const translatedTitle = () => titleOf(process.env.SUBS_TRANSLATED_TITLE, 'Luna')
 // Turkish one, its second one, or our own translation). Uses the same titles as the file names above.
 // With the model that made an extra addon's AI translation (e.g. "GPT-6 Luna"), the title names it instead of
 // the plain number: "Türkçe (senkronlu, Subtito · GPT-6 Luna)".
-function labelOf(name, model) {
+// synced false: the file could not be lined up with the video, and its title says so ("senkronsuz").
+function labelOf(name, model, synced = true) {
   const n = String(name).toLowerCase();
   const x = extraTitle();
   const t = translatedTitle();
   const tag = (v) => 'synced-' + v.toLowerCase();
   const mo = String(model || '').trim();
-  if (n.includes(`.${x.toLowerCase()}2.`)) return { title: `Türkçe (senkronlu, ${x} ${mo ? `· ${mo}` : '2'})`, id: `seedbox-${tag(x)}2` };
-  if (n.includes(`.${x.toLowerCase()}.`)) return { title: `Türkçe (senkronlu, ${x}${mo ? ` · ${mo}` : ''})`, id: `seedbox-${tag(x)}` };
-  if (n.includes(`.${t.toLowerCase()}.`)) return { title: `Türkçe (senkronlu, ${t})`, id: `seedbox-${tag(t)}` };
-  return { title: 'Türkçe (senkronlu)', id: 'seedbox-synced' };
+  const s = synced === false ? 'senkronsuz' : 'senkronlu';
+  if (n.includes(`.${x.toLowerCase()}2.`)) return { title: `Türkçe (${s}, ${x} ${mo ? `· ${mo}` : '2'})`, id: `seedbox-${tag(x)}2` };
+  if (n.includes(`.${x.toLowerCase()}.`)) return { title: `Türkçe (${s}, ${x}${mo ? ` · ${mo}` : ''})`, id: `seedbox-${tag(x)}` };
+  if (n.includes(`.${t.toLowerCase()}.`)) return { title: `Türkçe (${s}, ${t})`, id: `seedbox-${tag(t)}` };
+  return { title: `Türkçe (${s})`, id: 'seedbox-synced' };
 }
 
 // A release name in a form that compares across sites: Prowlarr's title and Deluge's torrent name differ in
@@ -117,6 +119,7 @@ class Subs {
     this.logError = logError || (() => {});
     this.jobs(); // a store from an older version may have no subtitle list yet
     this.retryNoMatch(); // a newer version may find the video now (e.g. a pack naming episodes EP01)
+    this.retryNoTools(); // written unsynced because ffmpeg/alass did not answer: do them again where the files are gone
     this.recent = []; // last results, for /status
     this.running = null; // the pass in progress
     this.timer = null;
@@ -150,12 +153,43 @@ class Subs {
     return n;
   }
 
+  // Videos whose files were written unsynced only because the sync tools did not answer (e.g. a busy box):
+  // open them again (once per start). Where those files are still there nothing changes ("already there");
+  // where they were moved away, synced ones are written. Returns how many were opened.
+  retryNoTools() {
+    let n = 0;
+    for (const e of Object.values(this.jobs())) {
+      for (const m of Object.values((e && e.metas) || {})) {
+        if (m && /not synced: [^)]*not installed/.test(m.result || '')) {
+          // Keep knowing which files are unsynced (their title says so) until synced ones replace them.
+          if (m.video) {
+            m.unsynced = m.unsynced || {};
+            const re = /(?:^|; )(?:([A-Za-z0-9]+): )?written[^;]*not synced/g;
+            let hit;
+            while ((hit = re.exec(m.result))) m.unsynced[sidecarName(m.video, hit[1] || '').toLowerCase()] = true;
+          }
+          Object.assign(m, { result: '', tries: 0, next: 0 });
+          n++;
+        }
+      }
+    }
+    if (n) this.store.save();
+    return n;
+  }
+
   // A video the user picked: remember it so its subtitle is written once the download is done.
-  want(hash, meta) {
+  // played: it was really played (not only found by ensure()); the subtitle list then serves this torrent's
+  // files when more than one release of the same episode is on the seedbox.
+  want(hash, meta, played = true) {
     if (!enabled() || !hash || !meta || !meta.imdb) return;
     const all = this.jobs();
     const e = all[hash] || (all[hash] = { metas: {}, since: Date.now() });
     const k = metaKey(meta);
+    if (played) {
+      e.played = e.played || {};
+      e.played[k] = Date.now();
+      this.store.save();
+    }
     const old = e.metas[k];
     if (old) {
       // The file could not be picked last time (e.g. before a fix in the file picking): try again on this play.
@@ -189,12 +223,38 @@ class Subs {
   // The Turkish subtitle files already written next to a video the user played: [{ name, path }] with Filebrowser
   // paths. The addon's subtitle list serves these, so a player shows the synced file instead of the subtitle
   // addon's own (unsynced) one. Empty when nothing was written yet.
-  async sidecars(meta) {
+  // filename: the video file the player asked for, when it says (Stremio's subtitle request "extra").
+  // With more than one release of the same episode on the seedbox, the files of the one that is playing are
+  // served: the release whose video has that file name, else the one played last, else the newest entry.
+  // (Serving another release's files gave subtitles synced to another cut, minutes off.)
+  async sidecars(meta, filename = '') {
     if (!meta || !meta.imdb) return [];
     const key = metaKey(meta);
     const all = this.jobs();
-    const hash = Object.keys(all).find((h) => all[h].metas && all[h].metas[key]);
-    if (!hash) return [];
+    const hashes = Object.keys(all).filter((h) => all[h] && all[h].metas && all[h].metas[key]);
+    if (!hashes.length) return [];
+    const want = normName(String(filename || '').split('/').pop());
+    const rank = (h) => {
+      const e = all[h];
+      const m = e.metas[key] || {};
+      const named = want && m.video && normName(m.video) === want ? 1 : 0;
+      return [named, (e.played && e.played[key]) || 0, e.since || 0];
+    };
+    hashes.sort((a, b) => {
+      const ra = rank(a);
+      const rb = rank(b);
+      for (let i = 0; i < ra.length; i++) if (ra[i] !== rb[i]) return rb[i] - ra[i];
+      return 0;
+    });
+    for (const hash of hashes) {
+      const out = await this.sidecarsOf(hash, meta, key);
+      if (out.length) return out;
+    }
+    return [];
+  }
+
+  async sidecarsOf(hash, meta, key) {
+    const all = this.jobs();
     const m = (all[hash].metas || {})[key] || {};
 
     // The folders worth looking in: where Deluge says the video is now, and where the .srt files were written
@@ -220,7 +280,15 @@ class Subs {
         .filter(Boolean);
       if (files.length) {
         const models = m.models || {};
-        const out = files.map((name) => ({ name, path: path.posix.join(c.dir, name), model: models[name.toLowerCase()] || '' }));
+        const unsynced = m.unsynced || {};
+        // Files written by an older version have no mark: their result line still says "not synced".
+        const base = c.videoName.replace(/\.[^./]+$/, '');
+        const saidUnsynced = (name) => {
+          const tag = name.slice(base.length + 1).replace(/\.[^.]+\.srt$/i, '');
+          const esc = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          return new RegExp(`(^|; )${tag ? `${esc}: ` : ''}written[^;]*not synced`, 'i').test(m.result || '');
+        };
+        const out = files.map((name) => ({ name, path: path.posix.join(c.dir, name), model: models[name.toLowerCase()] || '', synced: !unsynced[name.toLowerCase()] && !saidUnsynced(name) }));
         this.findModels(m, meta, out);
         return out;
       }
@@ -293,7 +361,7 @@ class Subs {
         const noted = this.store.getHash ? this.store.getHash(refFor(r)) : '';
         const hash = [r.infoHash, noted].find((h) => h && done(torrents[h])) || byName[normName(r.title)];
         if (hash) {
-          this.want(hash, meta);
+          this.want(hash, meta, false);
           return;
         }
       }
@@ -446,23 +514,41 @@ class Subs {
 
     const written = [];
     let prep = null;
+    // Sync first: when the video cannot be read for it right now (tools not answering on a busy box, the file
+    // not readable yet ...), write nothing and try again later, so no unsynced file is left behind by a passing
+    // problem. Only on the last try, or when the video has nothing to sync to, is a file written unsynced, and
+    // its title then says "senkronsuz".
+    if (sync.enabled() && (plan.length || wantTranslation)) {
+      prep = await sync.prepare(await filebrowser.rawSource(diskPath));
+      const lasting = !prep.ok && /no sound and no text subtitle/.test(prep.why || '');
+      if (!prep.ok && !lasting && m.tries < RETRY_MS.length) {
+        return { retry: `sync not possible yet (${prep.why})`, note: `not yet (sync not possible yet: ${prep.why})` };
+      }
+    }
     const write = async (name, srt, via, model) => {
       let text = srt;
       let how = '';
+      let synced = true;
       if (sync.enabled()) {
-        if (!prep) prep = await sync.prepare(await filebrowser.rawSource(diskPath));
         const r = await sync.align(prep, srt);
         if (r.srt) {
           text = r.srt;
           how = ` (synced to ${r.ref}, ${r.shiftMs >= 0 ? '+' : ''}${(r.shiftMs / 1000).toFixed(1)} s)`;
         } else {
           how = ` (not synced: ${r.why})`;
+          synced = false;
         }
       }
       const out = await filebrowser.upload(path.posix.join(dir, name), Buffer.from(text, 'utf8'));
       if (model && out !== 'exists') {
         m.models = m.models || {};
         m.models[name.toLowerCase()] = model; // for the player's subtitle menu (labelOf)
+      }
+      if (!synced && out !== 'exists') {
+        m.unsynced = m.unsynced || {};
+        m.unsynced[name.toLowerCase()] = true; // labelOf says "senkronsuz"
+      } else if (synced && out !== 'exists' && m.unsynced) {
+        delete m.unsynced[name.toLowerCase()];
       }
       const label = ex ? `${name.slice(videoName.replace(/\.[^./]+$/, '').length + 1).replace(/\.[^.]+\.srt$/, '')}: ` : '';
       written.push(out === 'exists' ? `${label}already there` : `${label}written${via}${how}`);

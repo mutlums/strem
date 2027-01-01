@@ -272,7 +272,8 @@ async function proxyFile(req, res, diskPath) {
 
 // The Turkish subtitle files this addon wrote for a video, as a Stremio subtitle list. The player then shows the
 // synced file (written next to the download) instead of the subtitle addon's own, unsynced one.
-async function subtitles(req, type, id) {
+// extra: Stremio's "extra" part of the request ("filename=...&videoSize=..."), when the player sends one.
+async function subtitles(req, type, id, extraPart = '') {
   const meta = parseId(type, id);
   if (!meta) return [];
   // Opening a title is enough: if a finished torrent of it is on the seedbox, the addon now works out the
@@ -280,10 +281,16 @@ async function subtitles(req, type, id) {
   // so it runs in the background: the list answers now with what is already written, and the next time the
   // title is opened it has the new files.
   subs.ensure(meta).catch((e) => logError('detect', e));
-  const files = await subs.sidecars(meta);
+  let filename = '';
+  try {
+    filename = new URLSearchParams(decodeURIComponent(String(extraPart).replace(/\.json$/, ''))).get('filename') || '';
+  } catch (_) {
+    filename = '';
+  }
+  const files = await subs.sidecars(meta, filename);
   const base = baseUrl(req);
   return files.map((f) => {
-    const label = labelOf(f.name, f.model);
+    const label = labelOf(f.name, f.model, f.synced);
     return {
       id: label.id,
       // Players read the name from different fields: Nuvio from "label" (Subtito sends it there too), others
@@ -429,7 +436,7 @@ async function handle(req, res) {
     const type = rest[1];
     const id = rest[2].replace(/\.json$/, '');
     try {
-      return json(res, 200, { subtitles: await subtitles(req, type, id) });
+      return json(res, 200, { subtitles: await subtitles(req, type, id, rest[3] || '') });
     } catch (e) {
       logError('subtitles', e);
       return json(res, 200, { subtitles: [] });

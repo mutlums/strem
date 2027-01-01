@@ -216,18 +216,30 @@ test('without TRANSLATOR_URL nothing is remembered', async () => {
   }
 });
 
-test('sync on but alass missing: the subtitle is still written, unsynced, with the reason', async () => {
+test('sync on but alass missing: nothing unsynced is written while tries are left; on the last try it is, marked', async () => {
   process.env.SUBS_SYNC = 'on';
   process.env.ALASS_PATH = '/nonexistent/alass';
   try {
     dirs['/downloads/Late/'] = ['Late.mkv'];
     torrents.eee = { name: 'Late', progress: 100, is_finished: true, save_path: '/home/u/downloads', files: [{ path: 'Late/Late.mkv', size: 1e9 }] };
     const subs = new Subs(store);
+    const n = uploads.length;
     subs.want('eee', { type: 'movie', imdb: 'tt0000005' });
+    await due(subs);
+    const m = store.data.subs.eee.metas.tt0000005;
+    assert.strictEqual(uploads.length, n, 'nothing written while sync is not possible');
+    assert.strictEqual(m.result, '');
+    assert.match(subs.recent[0].result, /^not yet \(sync not possible yet: alass not installed\)$/);
+
+    // Last try: written unsynced, and its title says so.
+    m.tries = 99;
     await due(subs);
     assert.strictEqual(uploads.at(-1).path, '/downloads/Late/Late.tr.srt');
     assert.strictEqual(uploads.at(-1).body, SRT);
-    assert.match(store.data.subs.eee.metas.tt0000005.result, /^written \(not synced: alass not installed\)$/);
+    assert.match(m.result, /^written \(not synced: alass not installed\)$/);
+    assert.deepStrictEqual(m.unsynced, { 'late.tr.srt': true });
+    const { labelOf } = require('../src/subs');
+    assert.strictEqual(labelOf('Late.tr.srt', '', false).title, 'Türkçe (senkronsuz)');
     assert.match((await subs.check()).sync, /unavailable \(alass not installed\)/);
   } finally {
     process.env.SUBS_SYNC = 'off';
@@ -462,4 +474,19 @@ test('a video closed as "no matching video file" is tried again: at start and on
   await due(subs);
   assert.notStrictEqual(store.data.subs.bbb.metas[k1].result, '');
   store.data.subs.bbb.since = old;
+});
+
+test('written unsynced because the sync tools did not answer: reopened at start, files still marked unsynced', () => {
+  store.data.subs.tools1 = { since: Date.now(), metas: { tt0000040: { type: 'movie', imdb: 'tt0000040', tries: 3, next: 0, v: 2, dir: '/downloads/Tools', video: 'Tools.mkv',
+    result: 'Subtito: written from x (Turkish) (not synced: ffmpeg, ffprobe not installed); Subtito2: written from x (Turkish) (not synced: ffmpeg, ffprobe not installed)' } } };
+  store.data.subs.tools2 = { since: Date.now(), metas: { tt0000041: { type: 'movie', imdb: 'tt0000041', tries: 0, next: 0, result: 'Subtito: written from x (Turkish) (not synced: alass failed (1))' } } };
+  const subs = new Subs(store);
+  subs.tick = () => Promise.resolve();
+  const m = store.data.subs.tools1.metas.tt0000040;
+  assert.strictEqual(m.result, '');
+  assert.strictEqual(m.tries, 0);
+  assert.deepStrictEqual(m.unsynced, { 'tools.subtito.tr.srt': true, 'tools.subtito2.tr.srt': true });
+  assert.match(store.data.subs.tools2.metas.tt0000041.result, /alass failed/, 'other reasons are left alone');
+  delete store.data.subs.tools1;
+  delete store.data.subs.tools2;
 });

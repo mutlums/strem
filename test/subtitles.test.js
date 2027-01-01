@@ -340,3 +340,33 @@ test('labels and model names', () => {
   assert.strictEqual(extra.modelOf({ lang: 'tur', label: 'Some Uploader' }), '', 'an ordinary Turkish subtitle has no model');
   assert.strictEqual(extra.modelOf({ lang: 'Turuqe', label: '<b>x</b>'.repeat(20) }).length <= 40, true);
 });
+
+test('two releases of one episode: the list serves the files of the one playing, not the first found', async () => {
+  dirs['/downloads/RelA/'] = ['Ep.RelA.mkv', 'Ep.RelA.Subtito.tr.srt'];
+  dirs['/downloads/RelB/'] = ['Ep.RelB.mkv', 'Ep.RelB.Subtito.tr.srt'];
+  const jobs = subs.jobs();
+  const meta = (dir, video) => ({ type: 'series', imdb: 'tt0000030', season: 1, episode: 1, tries: 0, next: 0, result: 'written', dir, video });
+  jobs.relA = { since: Date.now() - 5000, metas: { 'tt0000030:1:1': meta('/downloads/RelA', 'Ep.RelA.mkv') } };
+  jobs.relB = { since: Date.now() - 9000, metas: { 'tt0000030:1:1': meta('/downloads/RelB', 'Ep.RelB.mkv') } };
+  const paths = async (extraPart) => {
+    const u = `/subtitles/series/tt0000030:1:1${extraPart ? `/${extraPart}` : ''}.json`;
+    return (await (await get(u)).json()).subtitles.map((s) => Buffer.from(s.url.split('/sub/')[1].replace(/\.srt$/, ''), 'base64url').toString());
+  };
+  // Nothing played: the newest entry.
+  assert.deepStrictEqual(await paths(), ['/downloads/RelA/Ep.RelA.Subtito.tr.srt']);
+  // RelB played last: its files.
+  subs.want('relB', { type: 'series', imdb: 'tt0000030', season: 1, episode: 1 });
+  assert.deepStrictEqual(await paths(), ['/downloads/RelB/Ep.RelB.Subtito.tr.srt']);
+  // The player names the file it plays: that one wins.
+  assert.deepStrictEqual(await paths(`filename=${encodeURIComponent('Ep.RelA.mkv')}&videoSize=1`), ['/downloads/RelA/Ep.RelA.Subtito.tr.srt']);
+  // Found by ensure() (not a play) does not count as playing.
+  subs.want('relA', { type: 'series', imdb: 'tt0000030', season: 1, episode: 1 }, false);
+  assert.deepStrictEqual(await paths(), ['/downloads/RelB/Ep.RelB.Subtito.tr.srt']);
+});
+
+test('an unsynced file is listed as "senkronsuz"', async () => {
+  dirs['/downloads/Un/'] = ['Un.mkv', 'Un.Subtito.tr.srt'];
+  subs.jobs().un = { since: Date.now(), metas: { tt0000031: { type: 'movie', imdb: 'tt0000031', tries: 0, next: 0, result: 'written', dir: '/downloads/Un', video: 'Un.mkv', unsynced: { 'un.subtito.tr.srt': true } } } };
+  const titles = (await list('tt0000031')).map((s) => s.title);
+  assert.deepStrictEqual(titles, ['Türkçe (senkronsuz, Subtito)']);
+});

@@ -70,9 +70,9 @@ async function tools() {
   toolsKey = key;
   toolsAt = Date.now();
   const checks = await Promise.all([
-    run(bin('alass'), ['--help'], { timeout: 15000, nice: false }),
-    run(bin('ffmpeg'), ['-version'], { timeout: 15000, nice: false }),
-    run(bin('ffprobe'), ['-version'], { timeout: 15000, nice: false }),
+    run(bin('alass'), ['--help'], { timeout: 60000, nice: false }),
+    run(bin('ffmpeg'), ['-version'], { timeout: 60000, nice: false }),
+    run(bin('ffprobe'), ['-version'], { timeout: 60000, nice: false }),
   ]);
   const missing = ['alass', 'ffmpeg', 'ffprobe'].filter((_, i) => checks[i].code !== 0);
   toolsOk = missing.length ? { ok: false, missing } : { ok: true };
