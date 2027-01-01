@@ -26,14 +26,16 @@ function tags(title) {
 function episodeMatch(title, season, episode) {
   const s = Number(season);
   const e = Number(episode);
-  const re = /s(\d{1,2})[ ._-]?e(\d{1,3})(?:[ ._-]?-?e?(\d{1,3}))?/gi;
+  // A range needs a dash or a second E (S01E01-E04, S01E01-04, S01E01E02): "S01E01 1080p" is episode 1 only.
+  const re = /s(\d{1,2})[ ._-]?e(\d{1,3})(?:[ ._]?-[ ._]?e?(\d{1,3})(?![\dp])|e(\d{1,3})(?![\dp]))?/gi;
   let m;
   let sawEpisode = false;
   while ((m = re.exec(title))) {
     sawEpisode = true;
     const ms = Number(m[1]);
     const from = Number(m[2]);
-    const to = m[3] ? Number(m[3]) : from;
+    const end = m[3] || m[4];
+    const to = end && Number(end) >= from ? Number(end) : from;
     if (ms === s && e >= from && e <= to) return 'episode';
   }
   const alt = /(\d{1,2})x(\d{2,3})/i.exec(title);
@@ -71,6 +73,9 @@ function pickFile(files, meta) {
     const byNumber = vids.filter((f) => packEpisodeNumber(fileName(f)) === Number(meta.episode));
     if (byNumber.length) return byNumber.sort((a, b) => b.size - a.size)[0];
     if (vids.length > 1) return null; // a pack without this episode: don't play the wrong one
+    // One file that names another episode (S01E01, EP01 ...): don't play it for this one.
+    const name = fileName(vids[0]);
+    if (vids.length === 1 && (/s\d{1,2}[ ._-]?e\d{1,3}/i.test(name) || packEpisodeNumber(name) !== null)) return null;
   }
   return vids.sort((a, b) => b.size - a.size)[0];
 }

@@ -70,3 +70,21 @@ test('season pack whose files name only the episode (EP01, E01, " - 01", 第1話
   // Names with a season marker still go through the season-aware matcher only.
   assert.strictEqual(packEpisodeNumber('Show.S02E01.mkv'), null);
 });
+
+test('episodeMatch: resolution after the episode is not a range (S01E01 1080p is episode 1 only)', () => {
+  assert.strictEqual(episodeMatch('Kidnap Game S01E01 1080p FOD WEB-DL AAC 2.0 H.264-MagicStar', 1, 2), null);
+  assert.strictEqual(episodeMatch('Kidnap Game S01E01 1080p FOD WEB-DL AAC 2.0 H.264-MagicStar', 1, 1), 'episode');
+  assert.strictEqual(episodeMatch('Show S01E01 720p', 1, 7), null);
+  assert.strictEqual(episodeMatch('Show.S01E01-04.1080p', 1, 3), 'episode');
+  assert.strictEqual(episodeMatch('Show.S01E01E02.1080p', 1, 2), 'episode');
+  assert.strictEqual(episodeMatch('Show.S01E01 - E03.1080p', 1, 3), 'episode');
+  assert.strictEqual(episodeMatch('Show.S01E05-1080p', 1, 6), null);
+});
+
+test('pickFile: a single file that names another episode is not played', () => {
+  const meta = { type: 'series', season: 1, episode: 2 };
+  assert.strictEqual(pickFile([{ path: 'Kidnap Game S01E01 1080p.mkv', size: 9 }], meta), null);
+  assert.strictEqual(pickFile([{ path: 'kiDnap.GAME.EP01.1080p.mkv', size: 9 }], meta), null);
+  assert.strictEqual(pickFile([{ path: 'kiDnap.GAME.EP02.1080p.mkv', size: 9 }], meta).path, 'kiDnap.GAME.EP02.1080p.mkv');
+  assert.strictEqual(pickFile([{ path: 'movie-file.mkv', size: 9 }], meta).path, 'movie-file.mkv');
+});
