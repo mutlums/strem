@@ -5,7 +5,9 @@
 #   bash -c "$(curl -fsSL https://raw.githubusercontent.com/mutlums/strem/<commit>/deploy/vps-install.sh)"
 #
 # What it does:
-#  1. Checks this server (root, apt, ports 80/443 free).
+#  1. Checks this server (root, apt, ports). Caddy listens only on the public IP, so Tailscale (or anything else
+#     on its own 100.x address) keeps port 443. If 443 is taken on the public IP too, HTTPS uses port 8443.
+#     Tailscale itself is not touched.
 #  2. Installs Docker if missing (Docker's official get.docker.com script).
 #  3. Copies from the box, box -> VPS directly: seedbox.env, altyazi.env (keys), seedbox-app, altyazi-app (the
 #     exact code running there) and seedbox-data (the addon's records). Keys never appear on screen.
@@ -41,9 +43,32 @@ echo "== 1/6 Checks"
 [ "$(id -u)" = 0 ] || die "run as root."
 command -v apt-get >/dev/null || die "this script needs Debian or Ubuntu (apt-get not found)."
 command -v curl >/dev/null || { apt-get update -qq && apt-get install -y -qq curl ca-certificates >/dev/null; }
-busy="$(ss -ltnpH '( sport = :80 or sport = :443 )' 2>/dev/null | grep -v docker-proxy || true)"
-[ -z "$busy" ] || { echo "$busy"; die "port 80 or 443 is used by another program (above). Nothing was changed."; }
-echo "  ok"
+IP="$(curl -4 -fsS --max-time 15 https://api.ipify.org || curl -4 -fsS --max-time 15 https://ifconfig.me || true)"
+[[ "$IP" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "could not find this server's IPv4 address. Nothing was changed."
+# Caddy listens only on the public address, so programs that listen only on other addresses (Tailscale on its
+# 100.x / fd7a: address) keep their ports. If the public IP is not on this server (NAT), listen on all addresses.
+if ip -4 -o addr show 2>/dev/null | grep -qw "inet $IP"; then BIND="$IP"; else BIND=""; fi
+# taken PORT -> prints the programs that block PORT on the address Caddy would use
+taken() {
+  { ss -ltnpH "( sport = :$1 )" 2>/dev/null | grep -v docker-proxy || true; } | while read -r _ _ _ local _ rest; do
+    a="${local%:*}"
+    if [ -z "$BIND" ] || [ "$a" = "0.0.0.0" ] || [ "$a" = "*" ] || [ "$a" = "[::]" ] || [ "$a" = "$BIND" ]; then
+      echo "    $local $rest"
+    fi
+  done
+}
+t80="$(taken 80)"
+[ -z "$t80" ] || { echo "$t80"; die "port 80 is used by another program (above); it is needed for the HTTPS certificate. Nothing was changed."; }
+HTTPS_PORT="${HTTPS_PORT:-}"
+if [ -z "$HTTPS_PORT" ]; then
+  if [ -z "$(taken 443)" ]; then HTTPS_PORT=443
+  elif [ -z "$(taken 8443)" ]; then HTTPS_PORT=8443
+  else taken 443; taken 8443; die "ports 443 and 8443 are both used by other programs (above). Nothing was changed."
+  fi
+fi
+other="$(ss -ltnpH '( sport = :443 )' 2>/dev/null | grep -v docker-proxy | awk '{print $4}' | paste -sd' ' || true)"
+[ -z "$other" ] || echo "  port 443 is also used on: $other (left alone)"
+echo "  public address $IP; HTTPS port $HTTPS_PORT${BIND:+ (only on $BIND)}"
 
 echo "== 2/6 Docker"
 if ! docker compose version >/dev/null 2>&1; then
@@ -100,16 +125,13 @@ fi
 mkdir -p "$DIR/altyazi-cache" "$DIR/caddy-data" "$DIR/caddy-config"
 
 echo "== 4/6 Settings"
-if [ -z "${HOST:-}" ]; then
-  IP="$(curl -4 -fsS --max-time 15 https://api.ipify.org || curl -4 -fsS --max-time 15 https://ifconfig.me || true)"
-  [[ "$IP" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "could not find this server's IPv4 address."
-  HOST="nuvio.${IP//./-}.sslip.io"
-fi
-echo "  address: https://$HOST"
+[ -n "${HOST:-}" ] || HOST="nuvio.${IP//./-}.sslip.io"
+if [ "$HTTPS_PORT" = 443 ]; then BASE="https://$HOST"; else BASE="https://$HOST:$HTTPS_PORT"; fi
+echo "  address: $BASE"
 if grep -q '^PUBLIC_URL=' "$DIR/seedbox.env"; then
-  sed -i "s#^PUBLIC_URL=.*#PUBLIC_URL=https://$HOST#" "$DIR/seedbox.env"
+  sed -i "s#^PUBLIC_URL=.*#PUBLIC_URL=$BASE#" "$DIR/seedbox.env"
 else
-  printf '\nPUBLIC_URL=https://%s\n' "$HOST" >> "$DIR/seedbox.env"
+  printf '\nPUBLIC_URL=%s\n' "$BASE" >> "$DIR/seedbox.env"
 fi
 grep -qE '^ADDON_TOKEN=.{16,}' "$DIR/seedbox.env" || die "seedbox.env has no ADDON_TOKEN."
 grep -qE '^TRANSLATOR_URL=http://nuvio-altyazi:7000' "$DIR/seedbox.env" || echo "  note: TRANSLATOR_URL is not the internal translator address; left as it was."
@@ -125,7 +147,7 @@ elif [ "$cur" = "$NEW_SERVER" ]; then
 else
   echo "  addon code: as copied from the box"
 fi
-cat > "$DIR/compose.yaml" <<'YAML'
+cat > "$DIR/compose.yaml" <<YAML
 services:
   nuvio-seedbox:
     build: ./seedbox-app
@@ -156,8 +178,8 @@ services:
     container_name: nuvio-caddy
     restart: unless-stopped
     ports:
-      - "80:80"
-      - "443:443"
+      - "${BIND:+$BIND:}80:80"
+      - "${BIND:+$BIND:}$HTTPS_PORT:$HTTPS_PORT"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./caddy-data:/data
@@ -168,9 +190,10 @@ services:
 networks:
   nuvio: {}
 YAML
-printf '%s {\n\treverse_proxy nuvio-seedbox:7010\n}\n' "$HOST" > "$DIR/Caddyfile"
+if [ "$HTTPS_PORT" = 443 ]; then SITE="$HOST"; else SITE="$HOST:$HTTPS_PORT"; fi
+printf '%s {\n\treverse_proxy nuvio-seedbox:7010\n}\n' "$SITE" > "$DIR/Caddyfile"
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q 'Status: active'; then
-  ufw allow 80/tcp >/dev/null; ufw allow 443/tcp >/dev/null; echo "  firewall: opened 80 and 443"
+  ufw allow 80/tcp >/dev/null; ufw allow "$HTTPS_PORT/tcp" >/dev/null; echo "  firewall: opened 80 and $HTTPS_PORT"
 fi
 
 echo "== 5/6 Build and start (up to 30 minutes)"
@@ -199,12 +222,12 @@ docker exec nuvio-seedbox node -e '
   }).catch((e) => console.log("  check page: " + e.message));' 2>&1 | mask
 https=0
 for i in $(seq 1 18); do
-  if curl -fsS --max-time 15 "https://$HOST/health" >/dev/null 2>&1; then https=1; break; fi
+  if curl -fsS --max-time 15 "$BASE/health" >/dev/null 2>&1; then https=1; break; fi
   sleep 10
 done
 if [ "$https" = 1 ]; then echo "  https       ok"; else echo "  https       PROBLEM (certificate not ready yet):"; logs nuvio-caddy; fi
 TOKEN="$(sed -n 's/^ADDON_TOKEN=//p' "$DIR/seedbox.env" | tr -d "\"' \r")"
-LINK="https://$HOST/$TOKEN/manifest.json"
+LINK="$BASE/$TOKEN/manifest.json"
 umask 077; printf '%s\n' "$LINK" > "$LINKF"
 echo
 echo "Done. The old addon on the box is still running and was not changed."
