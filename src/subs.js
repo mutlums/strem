@@ -533,7 +533,7 @@ class Subs {
         const r = await sync.align(prep, srt);
         if (r.srt) {
           text = r.srt;
-          how = ` (synced to ${r.ref}, ${r.shiftMs >= 0 ? '+' : ''}${(r.shiftMs / 1000).toFixed(1)} s)`;
+          how = ` (synced to ${r.ref}, ${r.shiftMs >= 0 ? '+' : ''}${(r.shiftMs / 1000).toFixed(1)} s${r.score ? `, ${r.score}` : ''})`;
         } else {
           how = ` (not synced: ${r.why})`;
           synced = false;

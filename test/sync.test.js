@@ -187,3 +187,18 @@ test('a failed tool check is tried again after a few minutes, not cached for goo
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('textMatch and speechFit score a subtitle against a reference', () => {
+  const { textMatch, speechFit, cueSpans } = require('../src/sync');
+  const s = (cues) => cues.map(([a, b], i) => `${i + 1}\n00:00:${String(a).padStart(2, '0')},000 --> 00:00:${String(b).padStart(2, '0')},000\nx\n`).join('\n');
+  const ref = s([[2, 3], [6, 7], [10, 11], [20, 22]]);
+  assert.deepStrictEqual(cueSpans(ref)[3], [20000, 22000]);
+  assert.strictEqual(textMatch(s([[2, 3], [6, 7], [10, 11], [20, 22]]), ref), 1);
+  assert.strictEqual(textMatch(s([[2, 3], [7, 8], [15, 16], [30, 31]]), ref), 0.5); // 2 s ok, 7 s ok (1 s), 15 and 30 not
+  assert.strictEqual(textMatch(s([[2, 3]]), ''), 0);
+  const speech = [[2000, 3000], [6000, 7000]];
+  assert.strictEqual(speechFit(s([[2, 3], [6, 7]]), speech), 1);
+  assert.strictEqual(speechFit(s([[2, 4]]), speech), 0.5);
+  assert.strictEqual(speechFit(s([[40, 41]]), speech), 0);
+  assert.strictEqual(speechFit('', speech), 0);
+});
