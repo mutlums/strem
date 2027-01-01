@@ -191,11 +191,17 @@ test('list shows progress, then ready; click when finished redirects to a share 
   progress = 42;
   let list = (await (await get('/secret-token-1234567890/stream/movie/tt0000001.json')).json()).streams;
   assert.ok(list.some((s) => /İndiriliyor %42/.test(s.title)));
+  const all = list.length;
+  assert.ok(all > 1, 'other releases listed while none is ready');
   progress = 100;
   list = (await (await get('/secret-token-1234567890/stream/movie/tt0000001.json')).json()).streams;
   const row = list.find((s) => /Seedbox'ta hazır/.test(s.title));
   assert.ok(row, 'ready row present');
   assert.strictEqual(list[0], row, 'ready row ranked first');
+  assert.ok(list.every((s) => /Seedbox'ta hazır/.test(s.title)), 'with a ready release only ready ones are listed');
+  process.env.STREAMS_READY_ONLY = 'off';
+  assert.strictEqual((await (await get('/secret-token-1234567890/stream/movie/tt0000001.json')).json()).streams.length, all, 'setting off lists all');
+  delete process.env.STREAMS_READY_ONLY;
   const res = await get(new URL(row.url).pathname);
   assert.strictEqual(res.status, 302);
   assert.match(res.headers.get('location'), /\/api\/public\/dl\/SHAREHASH\/Film\.mkv\?inline=true$/);

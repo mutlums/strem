@@ -118,8 +118,13 @@ async function streams(req, type, id) {
     return { ...r, ref, torrent: t, ready: !!(t && t.progress >= 100) };
   });
   items.sort((a, b) => rankScore(b) - rankScore(a));
+  // When a release is already on the seedbox, list only the ready ones (STREAMS_READY_ONLY=off lists all).
+  // Otherwise a player that falls back to "another source" mid-play jumps to another cut, where the subtitle
+  // synced to the first file is minutes off, and starts downloading a big pack nobody asked for.
+  const readyOnly = !/^(off|0|false|no)$/i.test(process.env.STREAMS_READY_ONLY || '');
+  const shown = readyOnly && items.some((it) => it.ready) ? items.filter((it) => it.ready) : items;
   const encId = encodeURIComponent(id);
-  return items.slice(0, MAX_RESULTS).map((it) => {
+  return shown.slice(0, MAX_RESULTS).map((it) => {
     let state;
     if (it.ready) state = '⚡ Seedbox\'ta hazır';
     else if (it.torrent) state = `⬇️ İndiriliyor %${Math.floor(it.torrent.progress)}`;
